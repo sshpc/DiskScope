@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 简洁的磁盘分析图标：圆环 + 扇形块 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 外环 -->
+    <path
+        android:pathData="M54,24 A30,30 0 1,1 53.9,24"
+        android:strokeWidth="8"
+        android:strokeColor="#FFFFFF"
+        android:fillColor="#00000000" />
+    <!-- 扇形 1 -->
+    <path
+        android:pathData="M54,54 L54,30 A24,24 0 0,1 74.8,41.7 Z"
+        android:fillColor="#B3FFFFFF" />
+    <!-- 扇形 2 -->
+    <path
+        android:pathData="M54,54 L74.8,41.7 A24,24 0 0,1 77.8,66.4 Z"
+        android:fillColor="#80FFFFFF" />
+    <!-- 扇形 3 -->
+    <path
+        android:pathData="M54,54 L77.8,66.4 A24,24 0 0,1 57.2,77.8 Z"
+        android:fillColor="#4DFFFFFF" />
+</vector>

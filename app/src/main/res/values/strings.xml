@@ -1,0 +1,113 @@
+<resources>
+    <string name="app_name">存储空间分析器</string>
+
+    <!-- 通用 -->
+    <string name="action_cancel">取消</string>
+    <string name="action_confirm_delete">删除</string>
+    <string name="action_rescan">重新扫描</string>
+    <string name="action_back">返回</string>
+    <string name="action_settings">设置</string>
+    <string name="label_size">大小</string>
+    <string name="label_name">名称</string>
+    <string name="label_files">文件</string>
+    <string name="label_type">类型</string>
+    <string name="label_modified">修改时间</string>
+    <string name="label_path">路径</string>
+
+    <!-- 首页 -->
+    <string name="home_internal_storage">内部存储</string>
+    <string name="home_used">已使用</string>
+    <string name="home_free">剩余</string>
+    <string name="home_total">总容量</string>
+    <string name="home_start_scan">开始扫描</string>
+    <string name="home_scan_again">重新扫描</string>
+    <string name="home_scan_in_progress">正在扫描…</string>
+    <string name="home_scan_complete">扫描完成</string>
+    <string name="home_scan_cancelled">扫描已取消</string>
+    <string name="home_scanned_files">文件</string>
+    <string name="home_scanned_dirs">目录</string>
+    <string name="home_occupied">占用</string>
+    <string name="home_top_dirs">最大的目录</string>
+    <string name="home_treemap">空间占用图</string>
+    <string name="home_no_scan_yet">尚未扫描，点击「开始扫描」分析存储空间</string>
+
+    <!-- 权限 -->
+    <string name="perm_title">需要存储访问权限</string>
+    <string name="perm_desc">为了分析手机中的文件和目录，需要允许 App 访问设备存储。</string>
+    <string name="perm_grant">授权访问</string>
+    <string name="perm_limited_warning">当前权限无法访问全部文件，部分目录可能无法统计。</string>
+
+    <!-- 扫描 -->
+    <string name="scan_files_scanned">已扫描</string>
+    <string name="scan_found">已发现</string>
+    <string name="scan_elapsed">耗时</string>
+    <string name="scan_speed">速度</string>
+    <string name="scan_current">当前</string>
+    <string name="scan_dirs_scanned">目录</string>
+    <string name="scan_cancel">取消扫描</string>
+    <string name="scan_partial_note">部分目录受 Android 系统权限限制，扫描结果可能不是完整磁盘统计。</string>
+
+    <!-- 浏览 -->
+    <string name="browser_title">目录浏览</string>
+    <string name="browser_sort">排序</string>
+    <string name="sort_size_desc">大小 从大到小</string>
+    <string name="sort_size_asc">大小 从小到大</string>
+    <string name="sort_name_asc">名称 A-Z</string>
+    <string name="sort_name_desc">名称 Z-A</string>
+    <string name="sort_files_desc">文件数 最多</string>
+    <string name="sort_files_asc">文件数 最少</string>
+    <string name="sort_empty_dir">空目录</string>
+    <string name="inaccessible">无法访问</string>
+
+    <!-- 大文件 -->
+    <string name="large_title">最大的文件</string>
+    <string name="large_threshold">筛选</string>
+
+    <!-- 搜索 -->
+    <string name="search_title">搜索</string>
+    <string name="search_hint">输入文件名或目录名</string>
+    <string name="search_empty">基于扫描结果搜索，无需重新扫描</string>
+    <string name="search_no_result">没有找到匹配的结果</string>
+
+    <!-- 文件详情 -->
+    <string name="detail_title">文件详情</string>
+    <string name="action_open">打开</string>
+    <string name="action_share">分享</string>
+    <string name="action_delete">删除</string>
+    <string name="delete_confirm_title">确定删除？</string>
+    <string name="delete_irreversible">删除后无法恢复。</string>
+    <string name="open_no_app">没有找到可以打开此文件的应用。</string>
+    <string name="delete_failed">删除失败，可能没有对应权限</string>
+    <string name="delete_success">已删除</string>
+
+    <!-- 设置 -->
+    <string name="settings_title">设置</string>
+    <string name="settings_theme">主题</string>
+    <string name="theme_system">跟随系统</string>
+    <string name="theme_light">浅色</string>
+    <string name="theme_dark">深色</string>
+    <string name="settings_default_sort">默认排序</string>
+    <string name="settings_sort_size">大小</string>
+    <string name="settings_sort_name">名称</string>
+    <string name="settings_after_scan">扫描完成后显示</string>
+    <string name="settings_after_scan_overview">空间概览</string>
+    <string name="settings_after_scan_dirs">目录列表</string>
+    <string name="settings_about">关于</string>
+    <string name="settings_version">版本</string>
+
+    <!-- 底部导航 -->
+    <string name="nav_home">首页</string>
+    <string name="nav_browser">目录</string>
+    <string name="nav_large">大文件</string>
+    <string name="nav_search">搜索</string>
+
+    <!-- 文件类型 -->
+    <string name="type_video">视频</string>
+    <string name="type_image">图片</string>
+    <string name="type_audio">音频</string>
+    <string name="type_document">文档</string>
+    <string name="type_archive">压缩包</string>
+    <string name="type_apk">安装包</string>
+    <string name="type_other">其他</string>
+    <string name="type_directory">目录</string>
+</resources>
