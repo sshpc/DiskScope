@@ -60,7 +60,9 @@ DiskScope 是一个基于 **Kotlin + Jetpack Compose** 开发的 Android 存储�
 
 ## 📱 Screenshots
 
-> 项目开发完成后补充截图。
+![1788924281853](image/README/1788924281853.jpg)
+
+![1788924298914](image/README/1788924298914.jpg)
 
 ## 🛠️ Tech Stack
 
