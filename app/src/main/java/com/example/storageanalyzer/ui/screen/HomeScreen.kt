@@ -18,6 +18,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -27,15 +29,19 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.storageanalyzer.access.AccessLevel
+import com.example.storageanalyzer.access.Volume
 import com.example.storageanalyzer.scanner.ScanState
+import com.example.storageanalyzer.ui.component.AccessLevelCard
 import com.example.storageanalyzer.ui.component.FileRow
 import com.example.storageanalyzer.ui.component.LabeledTreemapView
 import com.example.storageanalyzer.ui.component.ScanProgressCard
@@ -44,7 +50,7 @@ import com.example.storageanalyzer.util.FormatUtils
 import com.example.storageanalyzer.util.PermissionUtils
 import com.example.storageanalyzer.viewmodel.HomeViewModel
 
-/** 首页：存储概览 + 权限 + 扫描 + 最大目录 + Treemap */
+/** 首页：访问级别 + 存储概览 + 扫描范围 + 最大目录 + Treemap */
 @Composable
 fun HomeScreen(
     viewModel: HomeViewModel,
@@ -55,31 +61,39 @@ fun HomeScreen(
     val context = LocalContext.current
     val scanState by viewModel.scanState.collectAsStateWithLifecycle()
     val volumes by viewModel.volumes.collectAsStateWithLifecycle()
-    val permissionGranted by viewModel.permissionGranted.collectAsStateWithLifecycle()
+    val accessLevel by viewModel.accessLevel.collectAsStateWithLifecycle()
+    val detecting by viewModel.detecting.collectAsStateWithLifecycle()
     val treeVersion by viewModel.treeVersion.collectAsStateWithLifecycle()
 
-    var selectedVolumeIndex by remember { mutableStateOf(0) }
+    var selectedRoot by remember { mutableStateOf<String?>(null) }
+    var showShizukuHelp by remember { mutableStateOf(false) }
 
-    // 从系统设置页返回时刷新权限状态
+    // 从系统设置页 / Shizuku 授权页返回时重新探测权限
     val lifecycleOwner = LocalLifecycleOwner.current
     LaunchedEffect(lifecycleOwner) {
         lifecycleOwner.lifecycle.addObserver(LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                viewModel.refreshPermissionState()
+                viewModel.onResumeRefresh()
             }
         })
     }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { _ -> viewModel.refreshPermissionState() }
+    ) { _ -> viewModel.refreshAccess() }
 
-    // 当前扫描结果与最大目录（删除后随 treeVersion 刷新）
+    val snapshot by viewModel.accessSnapshot.collectAsStateWithLifecycle()
+
     val result = (scanState as? ScanState.Completed)?.result
         ?: (scanState as? ScanState.Cancelled)?.result
     val topDirs = remember(result, treeVersion) {
         if (result != null) viewModel.topDirectories(10) else emptyList()
     }
+
+    // 默认选中「内部存储」；特权卷在列表尾部，需要用户主动选择
+    val selected = volumes.firstOrNull { it.rootPath == selectedRoot }
+        ?: volumes.firstOrNull { it.kind == com.example.storageanalyzer.access.VolumeKind.SHARED }
+        ?: volumes.firstOrNull()
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -90,7 +104,7 @@ fun HomeScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(start = 16.dp, end = 8.dp, top = 12.dp),
-                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
                     text = "存储空间分析器",
@@ -107,105 +121,73 @@ fun HomeScreen(
                 }
             }
         }
+
         item {
             Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                if (!permissionGranted) {
-                    PermissionCard(
-                        onRequest = {
-                            if (PermissionUtils.needsRuntimePermission()) {
-                                permissionLauncher.launch(PermissionUtils.runtimePermission())
-                            } else {
-                                context.startActivity(PermissionUtils.allFilesAccessIntent(context))
-                            }
+                AccessLevelCard(
+                    level = accessLevel,
+                    rootAvailable = snapshot.rootAvailable,
+                    shizukuInstalled = snapshot.shizukuInstalled,
+                    shizukuGranted = snapshot.shizukuGranted,
+                    onRequestStorage = {
+                        if (PermissionUtils.needsRuntimePermission()) {
+                            permissionLauncher.launch(PermissionUtils.runtimePermission())
+                        } else {
+                            context.startActivity(PermissionUtils.allFilesAccessIntent(context))
                         }
+                    },
+                    onRequestShizuku = { viewModel.requestShizukuPermission() },
+                    onOpenShizukuHelp = { showShizukuHelp = true },
+                )
+
+                Spacer(Modifier.height(12.dp))
+
+                if (detecting) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "正在检测可用权限…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Spacer(Modifier.height(12.dp))
-                } else if (volumes.isEmpty()) {
+                } else if (selected == null) {
                     Text(
                         text = "未检测到可访问的存储卷",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                } else {
-                    // 多个存储卷（内部 + SD 卡）切换
-                    if (volumes.size > 1) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            volumes.forEachIndexed { index, volume ->
-                                FilterChip(
-                                    selected = selectedVolumeIndex == index,
-                                    onClick = { selectedVolumeIndex = index },
-                                    label = { Text(volume.label) },
-                                )
-                            }
-                        }
-                        Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(12.dp))
+                    Button(
+                        onClick = { viewModel.refreshAccess() },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("重新检测权限")
                     }
-
-                    val volume = volumes[selectedVolumeIndex.coerceIn(volumes.indices)]
-                    StorageOverview(volume = volume)
+                } else {
+                    VolumeChips(
+                        volumes = volumes,
+                        selected = selected,
+                        onSelect = { selectedRoot = it.rootPath },
+                    )
                     Spacer(Modifier.height(12.dp))
 
-                    when (val state = scanState) {
-                        is ScanState.Idle -> {
-                            Button(
-                                onClick = { viewModel.startScan(volume) },
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text("开始扫描")
-                            }
-                        }
+                    StorageOverview(volume = selected)
+                    Spacer(Modifier.height(12.dp))
 
-                        is ScanState.Scanning -> {
-                            ScanProgressCard(
-                                progress = state.progress,
-                                onCancel = { viewModel.cancelScan() },
-                            )
-                        }
-
-                        is ScanState.Completed, is ScanState.Cancelled -> {
-                            val result = when (state) {
-                                is ScanState.Completed -> state.result
-                                is ScanState.Cancelled -> state.result
-                                else -> null
-                            }
-                            if (result != null && result.rootPath == volume.rootPath) {
-                                ScanResultSummary(
-                                    result.fileCount,
-                                    result.dirCount,
-                                    result.totalBytes,
-                                    result.durationMs,
-                                    cancelled = result.cancelled,
-                                    onRescan = { viewModel.startScan(volume) },
-                                )
-                                if (result.hasInaccessible) {
-                                    Spacer(Modifier.height(8.dp))
-                                    Text(
-                                        text = "部分目录受 Android 系统权限限制，扫描结果可能不是完整磁盘统计。",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            } else {
-                                Button(
-                                    onClick = { viewModel.startScan(volume) },
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Text("开始扫描")
-                                }
-                            }
-                        }
-
-                        is ScanState.Error -> {
-                            Text(
-                                text = "扫描出错：${state.message}",
-                                color = MaterialTheme.colorScheme.error,
-                                style = MaterialTheme.typography.bodyMedium,
-                            )
-                        }
+                    if (!selected.available) {
+                        Text(
+                            text = selected.unavailableReason ?: "该存储卷当前不可扫描",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                        Spacer(Modifier.height(8.dp))
                     }
+
+                    ScanAction(
+                        viewModel = viewModel,
+                        volume = selected,
+                        scanState = scanState,
+                    )
                 }
             }
         }
@@ -244,6 +226,102 @@ fun HomeScreen(
             }
         }
     }
+
+    if (showShizukuHelp) {
+        ShizukuHelpDialog(onDismiss = { showShizukuHelp = false })
+    }
+}
+
+/** 存储卷切换（内部存储 / SD 卡 / 应用数据 / 整个系统） */
+@Composable
+private fun VolumeChips(
+    volumes: List<Volume>,
+    selected: Volume,
+    onSelect: (Volume) -> Unit,
+) {
+    if (volumes.size <= 1) return
+    androidx.compose.foundation.layout.FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        volumes.forEach { volume ->
+            FilterChip(
+                selected = volume.rootPath == selected.rootPath,
+                onClick = { onSelect(volume) },
+                label = { Text(volume.label) },
+                enabled = volume.available,
+                colors = FilterChipDefaults.filterChipColors(
+                    disabledLabelColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                ),
+            )
+        }
+    }
+}
+
+/** 「开始扫描 / 扫描中 / 结果摘要」三态 */
+@Composable
+private fun ScanAction(
+    viewModel: HomeViewModel,
+    volume: Volume,
+    scanState: ScanState,
+) {
+    when (scanState) {
+        is ScanState.Scanning -> {
+            ScanProgressCard(
+                progress = scanState.progress,
+                onCancel = { viewModel.cancelScan() },
+            )
+        }
+
+        is ScanState.Completed, is ScanState.Cancelled -> {
+            val result = when (scanState) {
+                is ScanState.Completed -> scanState.result
+                is ScanState.Cancelled -> scanState.result
+                else -> null
+            }
+            // 用规范化比较，避免 "/" 与 "//" 之类的差异导致误判为「不是本次扫描」
+            val sameVolume = result != null &&
+                result.rootPath.trimEnd('/').ifEmpty { "/" } ==
+                volume.rootPath.trimEnd('/').ifEmpty { "/" }
+            if (result != null && sameVolume) {
+                ScanResultSummary(
+                    fileCount = result.fileCount,
+                    dirCount = result.dirCount,
+                    totalBytes = result.totalBytes,
+                    durationMs = result.durationMs,
+                    cancelled = result.cancelled,
+                    accessLevel = result.accessLevel,
+                    inaccessibleCount = result.inaccessibleCount,
+                    onRescan = { viewModel.startScan(volume) },
+                )
+            } else {
+                ScanButton(volume = volume, onScan = { viewModel.startScan(volume) })
+            }
+        }
+
+        is ScanState.Error -> {
+            Text(
+                text = "扫描出错：${scanState.message}",
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
+
+        is ScanState.Idle -> {
+            ScanButton(volume = volume, onScan = { viewModel.startScan(volume) })
+        }
+    }
+}
+
+@Composable
+private fun ScanButton(volume: Volume, onScan: () -> Unit) {
+    Button(
+        onClick = onScan,
+        modifier = Modifier.fillMaxWidth(),
+        enabled = volume.available,
+    ) {
+        Text(if (volume.rootPath == "/") "扫描整个系统" else "开始扫描")
+    }
 }
 
 @Composable
@@ -263,6 +341,8 @@ private fun ScanResultSummary(
     totalBytes: Long,
     durationMs: Long,
     cancelled: Boolean,
+    accessLevel: AccessLevel,
+    inaccessibleCount: Long,
     onRescan: () -> Unit,
 ) {
     Card(
@@ -272,16 +352,41 @@ private fun ScanResultSummary(
         ),
     ) {
         Column(Modifier.padding(20.dp)) {
-            Text(
-                text = if (cancelled) "扫描已取消（部分结果）" else "扫描完成",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = if (cancelled) "扫描已取消（部分结果）" else "扫描完成",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = accessLevel.label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
             Spacer(Modifier.height(10.dp))
             SummaryRow("文件", FormatUtils.formatCount(fileCount))
             SummaryRow("目录", FormatUtils.formatCount(dirCount))
             SummaryRow("占用", FormatUtils.formatSize(totalBytes))
             SummaryRow("耗时", FormatUtils.formatDuration(durationMs))
+            if (inaccessibleCount > 0) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = buildString {
+                        append("有 ")
+                        append(FormatUtils.formatCount(inaccessibleCount))
+                        append(" 个目录无法访问")
+                        if (accessLevel == AccessLevel.DIRECT) {
+                            append("，它们多半位于 Android/data 等受限位置。")
+                        } else {
+                            append("。")
+                        }
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             Spacer(Modifier.height(12.dp))
             OutlinedButton(
                 onClick = onRescan,
@@ -311,35 +416,5 @@ private fun SummaryRow(label: String, value: String) {
             style = MaterialTheme.typography.bodyMedium,
             fontWeight = FontWeight.Medium,
         )
-    }
-}
-
-@Composable
-private fun PermissionCard(onRequest: () -> Unit) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f),
-        ),
-    ) {
-        Column(Modifier.padding(20.dp)) {
-            Text(
-                text = "需要存储访问权限",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = "为了分析手机中的文件和目录，需要允许 App 访问设备存储。",
-                style = MaterialTheme.typography.bodyMedium,
-            )
-            Spacer(Modifier.height(14.dp))
-            Button(
-                onClick = onRequest,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text("授权访问")
-            }
-        }
     }
 }

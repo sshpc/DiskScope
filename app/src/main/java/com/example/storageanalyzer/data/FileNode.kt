@@ -1,5 +1,7 @@
 package com.example.storageanalyzer.data
 
+import com.example.storageanalyzer.access.AccessLevel
+
 /**
  * 文件系统节点：目录或文件。
  *
@@ -42,7 +44,9 @@ class FileNode(
         get() {
             pathOverride?.let { return it }
             val p = parent ?: return name
-            return p.path + "/" + name
+            // 根是 "/" 时不能拼出 "//data"
+            val base = p.path
+            return if (base == "/") "/$name" else "$base/$name"
         }
 
     fun addChild(node: FileNode) {
@@ -107,4 +111,8 @@ data class ScanResult(
     val durationMs: Long,
     val cancelled: Boolean,
     val hasInaccessible: Boolean,
+    /** 本次扫描使用的访问级别 */
+    val accessLevel: AccessLevel = AccessLevel.DIRECT,
+    /** 无法访问的目录数量（权限受限） */
+    val inaccessibleCount: Long = 0L,
 )

@@ -2,6 +2,7 @@ package com.example.storageanalyzer.viewmodel
 
 import androidx.lifecycle.ViewModel
 import com.example.storageanalyzer.data.FileNode
+import com.example.storageanalyzer.util.DefaultSort
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -28,7 +29,13 @@ class BrowserViewModel(
     private val _path = MutableStateFlow(startPath)
     val path: StateFlow<String> = _path.asStateFlow()
 
-    private val _sortMode = MutableStateFlow(SortMode.SIZE_DESC)
+    // 初始排序取用户在设置里选择的默认值
+    private val _sortMode = MutableStateFlow(
+        when (homeViewModel.settings.value.defaultSort) {
+            DefaultSort.SIZE -> SortMode.SIZE_DESC
+            DefaultSort.NAME -> SortMode.NAME_ASC
+        }
+    )
     val sortMode: StateFlow<SortMode> = _sortMode.asStateFlow()
 
     val node: FileNode?

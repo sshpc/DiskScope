@@ -6,6 +6,10 @@ import android.content.Intent
 import android.net.Uri
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
+import com.example.storageanalyzer.access.AccessLevel
+import com.example.storageanalyzer.access.Lister
+import com.example.storageanalyzer.access.ShellLister
+import com.example.storageanalyzer.access.ShellSession
 import com.example.storageanalyzer.data.FileNode
 import java.io.File
 import java.util.Locale
@@ -87,13 +91,72 @@ object FileUtils {
     fun contentUri(context: Context, file: File): Uri =
         FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
 
-    /** 用系统应用打开文件。返回 false 表示没有可用应用。 */
-    fun openFile(context: Context, node: FileNode): Boolean {
+    /**
+     * 该路径当前 App 自己能否直接读取。
+     *
+     * 特权路径（如 /data/data/xxx）在 Root/Shizuku 下能被扫描到，但本进程仍读不到，
+     * 打开/分享前必须先经特权 shell 复制到应用私有缓存。
+     */
+    fun isLocallyReadable(path: String): Boolean = try {
+        val f = File(path)
+        f.exists() && f.canRead()
+    } catch (t: Throwable) {
+        false
+    }
+
+    /**
+     * 把特权文件复制到应用缓存目录，返回本地可分享的 File。
+     * 普通可读文件直接返回原 File。
+     *
+     * 注意：**不要**用 chmod 改源文件权限——那是在改用户的数据。
+     * 直接 `cat` 即可，特权 shell 本身有读权限。
+     */
+    fun localCopyForShare(
+        context: Context,
+        node: FileNode,
+        level: AccessLevel,
+        lister: Lister?,
+    ): File? {
+        val src = File(node.path)
+        if (isLocallyReadable(node.path)) return src
+
+        // 大文件复制到缓存会占用双倍空间且极慢，直接拒绝并让 UI 提示
+        if (node.size > MAX_SHARE_COPY_BYTES) return null
+
+        val shell = (lister as? ShellLister)?.sessionOrNull() ?: return null
+        val cacheDir = File(context.cacheDir, "shared").apply { mkdirs() }
+        // 用文件名 + 大小做缓存键，避免同名覆盖
+        val target = File(cacheDir, "${node.size}_${node.name}")
+        if (target.exists() && target.length() == node.size) return target
+
+        val quotedSrc = ShellSession.quote(node.path)
+        val quotedDst = ShellSession.quote(target.absolutePath)
+        val script = buildString {
+            append("cat ")
+            append(quotedSrc)
+            append(" > ")
+            append(quotedDst)
+            append(" 2>/dev/null\n")
+            append("chmod 600 ")
+            append(quotedDst)
+            append(" 2>/dev/null\n")
+            append("test -s ")
+            append(quotedDst)
+            append(" && echo __COPY_OK__\n")
+        }
+        val out = shell.exec(script) ?: return null
+        return if (out.contains("__COPY_OK__")) target else null
+    }
+
+    /** 需要复制到缓存才能打开/分享时，超过此大小就拒绝（避免撑爆缓存） */
+    const val MAX_SHARE_COPY_BYTES: Long = 256L * 1024 * 1024
+
+    /** 用系统应用打开文件。返回 false 表示没有可用应用或无法读取。 */
+    fun openFile(context: Context, node: FileNode, level: AccessLevel, lister: Lister?): Boolean {
         if (node.isDirectory) return false
-        val file = File(node.path)
-        if (!file.exists()) return false
+        val local = localCopyForShare(context, node, level, lister) ?: return false
         val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(contentUri(context, file), mimeType(node.name))
+            setDataAndType(contentUri(context, local), mimeType(node.name))
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         return try {
@@ -105,13 +168,12 @@ object FileUtils {
     }
 
     /** 通过系统分享面板分享文件 */
-    fun shareFile(context: Context, node: FileNode): Boolean {
+    fun shareFile(context: Context, node: FileNode, level: AccessLevel, lister: Lister?): Boolean {
         if (node.isDirectory) return false
-        val file = File(node.path)
-        if (!file.exists()) return false
+        val local = localCopyForShare(context, node, level, lister) ?: return false
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = mimeType(node.name)
-            putExtra(Intent.EXTRA_STREAM, contentUri(context, file))
+            putExtra(Intent.EXTRA_STREAM, contentUri(context, local))
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         return try {
@@ -124,14 +186,36 @@ object FileUtils {
         }
     }
 
-    /** 后台线程删除文件或目录（递归） */
-    fun deleteOnDisk(node: FileNode): Boolean {
-        val file = File(node.path)
-        if (!file.exists()) return true
-        return if (file.isDirectory) {
-            file.deleteRecursively()
-        } else {
-            file.delete()
+    /**
+     * 删除文件或目录。
+     *
+     * - 普通权限能直接访问的路径：走 `File.deleteRecursively()`
+     * - 特权路径（/data、Android/data）：本进程无权限，交给特权 shell `rm -rf`
+     */
+    fun deleteOnDisk(
+        context: Context,
+        path: String,
+        isDirectory: Boolean,
+        level: AccessLevel,
+        lister: Lister?,
+    ): Boolean {
+        val file = File(path)
+        val directlyAccessible = try {
+            file.parentFile?.canWrite() == true
+        } catch (t: Throwable) {
+            false
         }
+
+        if (directlyAccessible) {
+            val ok = if (isDirectory) file.deleteRecursively() else file.delete()
+            if (ok) return true
+            // 普通删除失败时，如果有特权通道再试一次
+        }
+
+        val shell = (lister as? ShellLister)?.sessionOrNull() ?: return false
+        val quoted = ShellSession.quote(path)
+        val out = shell.exec("rm -rf $quoted 2>&1; if [ -e $quoted ]; then echo __RM_FAIL__; else echo __RM_OK__; fi")
+            ?: return false
+        return out.contains("__RM_OK__") && !out.contains("__RM_FAIL__")
     }
 }

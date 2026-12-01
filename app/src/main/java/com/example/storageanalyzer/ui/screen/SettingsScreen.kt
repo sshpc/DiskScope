@@ -112,12 +112,20 @@ fun SettingsScreen(
                     horizontalArrangement = androidx.compose.foundation.layout.Arrangement.SpaceBetween,
                 ) {
                     Text("存储空间分析器", style = MaterialTheme.typography.bodyLarge)
+                    // 读 BuildConfig 而不是硬编码，避免每次发版都忘记改这里
                     Text(
-                        "v1.0.0",
+                        "v${com.example.storageanalyzer.BuildConfig.VERSION_NAME}",
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                val level by viewModel.accessLevel.collectAsStateWithLifecycle()
+                Text(
+                    text = "当前访问级别：${level.label}（${level.description}）",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(6.dp))
                 Text(
                     text = "纯本地工具，不联网、不上传任何文件信息。",
                     style = MaterialTheme.typography.bodySmall,

@@ -7,9 +7,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
-import androidx.compose.material.icons.automirrored.filled.Sort
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -102,11 +103,12 @@ fun BrowserScreen(
                 },
                 actions = {
                     IconButton(onClick = { showTreemap = !showTreemap }) {
+                        // 两个分支之前用的是同一个图标，看不出当前处于哪种视图
                         Icon(
                             imageVector = if (showTreemap) {
-                                Icons.AutoMirrored.Filled.Sort
+                                Icons.AutoMirrored.Filled.ViewList
                             } else {
-                                Icons.AutoMirrored.Filled.Sort
+                                Icons.Filled.GridView
                             },
                             contentDescription = if (showTreemap) "列表视图" else "可视化视图",
                             tint = if (showTreemap) {
@@ -174,17 +176,21 @@ fun BrowserScreen(
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 8.dp),
                 ) {
-                    Text(
-                        text = if (node.inaccessible) {
-                            "无法访问此目录（Android 权限限制）"
-                        } else {
-                            "${FormatUtils.formatSize(node.size)} · " +
+                    if (node.inaccessible) {
+                        Text(
+                            text = "无法访问此目录（Android 权限限制）",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    } else {
+                        Text(
+                            text = "${FormatUtils.formatSize(node.size)} · " +
                                 "${FormatUtils.formatCount(node.fileCount)} 个文件 · " +
-                                "${FormatUtils.formatCount(node.dirCount)} 个目录"
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                                "${FormatUtils.formatCount(node.dirCount)} 个目录",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
 
                 if (showTreemap) {

@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
+    <!-- 特权文件打开/分享前会复制到应用缓存，需要显式暴露 cache 目录 -->
+    <cache-path name="shared_cache" path="shared/" />
     <root-path name="root" path="." />
     <external-path name="external_files" path="." />
 </paths>

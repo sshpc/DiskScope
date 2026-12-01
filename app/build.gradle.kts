@@ -12,8 +12,9 @@ android {
         applicationId = "com.example.storageanalyzer"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0.0"
+        // 版本号在发布 tag 时递增：versionCode 必须严格单调递增，否则无法覆盖安装
+        versionCode = 2
+        versionName = "1.1.0"
     }
 
     buildTypes {
@@ -35,6 +36,8 @@ android {
 
     buildFeatures {
         compose = true
+        // 暴露 BuildConfig.VERSION_NAME，让「关于」页面读真实版本号而不是硬编码字符串
+        buildConfig = true
     }
 }
 
@@ -60,5 +63,12 @@ dependencies {
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
 
+    // Shizuku：免 Root 以 shell 身份读取 Android/data、Android/obb
+    implementation("dev.rikka.shizuku:api:13.1.5")
+    implementation("dev.rikka.shizuku:provider:13.1.5")
+
     debugImplementation("androidx.compose.ui:ui-tooling")
+
+    // ls 输出解析是纯逻辑，且有多种设备差异，用单元测试锁定行为
+    testImplementation("junit:junit:4.13.2")
 }

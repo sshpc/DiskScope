@@ -17,10 +17,18 @@ DiskScope 是一个基于 **Kotlin + Jetpack Compose** 开发的 Android 存储�
 - 🔍 **快速扫描**
 
   - 扫描可访问的 Android 存储目录
+  - 支持多扫描范围：内部存储 / SD 卡 / 应用数据 `/data` / 整个系统 `/`
   - 实时显示扫描进度
   - 文件数量 / 目录数量
   - 扫描耗时
   - 支持取消扫描
+- 🔓 **特权访问（Root / Shizuku）**
+
+  - 自动探测并优先使用最高可用权限
+  - Shizuku 免 Root 读取 `Android/data`、`Android/obb`
+  - Root 可扫描整个磁盘（`/data`、系统分区）
+  - 特权目录同样支持浏览、排序、Treemap、打开、分享、删除
+  - 无法访问的目录单独计数，不混入 `0 B`
 - 📁 **目录分析**
 
   - 按目录查看空间占用
@@ -77,7 +85,7 @@ DiskScope 是一个基于 **Kotlin + Jetpack Compose** 开发的 Android 存储�
 
 ## 🏗️ Architecture
 
-采用简单的分层架构：
+分层架构，扫描通道通过 `Lister` 抽象与上层解耦：
 
 ```text
 UI
@@ -88,11 +96,15 @@ ViewModel
  ▼
 Repository
  │
- ▼
-StorageScanner
- │
- ▼
-Android File System
+ ├──────────────► AccessManager ──► 权限探测 / 卷发现 / 会话生命周期
+ ▼                                  │
+StorageScanner                      │
+ │                                  │
+ ▼                                  ▼
+Lister ◄──────────────── DirectLister / ShellLister
+ │                                  │
+ ▼                                  ▼
+Android File System         File API / su / Shizuku
 ```
 
 核心模块：
@@ -102,13 +114,22 @@ app/
 └── src/main/java/
     └── com/example/storageanalyzer/
 
+        access/                 ← 访问权限抽象层
+            AccessLevel.kt      访问级别（NONE/DIRECT/SHIZUKU/ROOT）
+            AccessManager.kt    权限探测、存储卷枚举、会话管理
+            AccessProviders.kt  Root / Shizuku 通道实现与探测
+            Lister.kt           目录列举接口（屏蔽 File API 与 shell 差异）
+            DirectLister.kt     普通权限实现
+            ShellLister.kt      特权 shell 实现（批量 ls）
+            ShellSession.kt     持久化 shell 会话（请求-标记响应协议）
+            LsParser.kt         ls -lA 输出解析
+
         data/
-            FileNode.kt
-            ScanResult.kt
+            FileNode.kt         节点 + ScanProgress + ScanResult
 
         scanner/
-            StorageScanner.kt
-            ScanManager.kt
+            StorageScanner.kt   分层 BFS 扫描、剪枝、不可访问统计
+            ScanManager.kt      扫描任务生命周期
 
         repository/
             StorageRepository.kt
@@ -119,33 +140,53 @@ app/
 
         ui/
             screen/
-            component/
+            component/          AccessLevelCard / Treemap / 列表等
 
         util/
-            FileUtils.kt
-            StorageUtils.kt
+            FileUtils.kt        文件操作（含特权路径的复制/删除）
             PermissionUtils.kt
             FormatUtils.kt
+            SettingsStore.kt
 ```
+
+单元测试在 `app/src/test/java/.../access/LsParserTest.kt`，覆盖各 ROM 的 `ls` 输出格式差异。
 
 ## 🔐 Storage Permission
 
-由于 Android 从 Scoped Storage 开始逐渐限制应用对文件系统的访问，DiskScope **无法像 Windows 上的 WizTree 一样无条件访问整个磁盘**。
+Android 从 Scoped Storage 开始限制应用对文件系统的访问，因此 DiskScope **无法像 Windows 上的 WizTree 那样无条件访问整个磁盘**。
 
-实际可扫描范围取决于：
+可扫描范围取决于当前拥有的**访问级别**。App 会在启动时自动探测，并按能力从弱到强选择最高可用通道：
 
-- Android 版本
-- 当前存储权限
-- Scoped Storage
-- Storage Access Framework
-- MediaStore
-- 设备厂商限制
+| 级别 | 获取方式 | 能扫描的范围 |
+| --- | --- | --- |
+| 普通权限 | `MANAGE_EXTERNAL_STORAGE`（Android 11+）或 `READ_EXTERNAL_STORAGE` | 共享存储 `/storage/emulated/0` |
+| Shizuku | Shizuku / Sui 以 ADB（shell）身份授权 | 共享存储 + `Android/data`、`Android/obb` |
+| Root | `su` 授权 | 整个磁盘：`/data`、系统分区 |
 
-因此：
+### 为什么 `Android/data` 需要额外权限
 
-> DiskScope 只分析当前 Android 系统允许应用访问的文件和目录。
+Android 11 起，系统在文件 API 层面**屏蔽**了 `Android/data` 与 `Android/obb`——连「所有文件访问权限」（MANAGE_EXTERNAL_STORAGE）也不覆盖它们。这是系统行为，不是本 App 的缺陷。
 
-对于无法访问的目录，不会将其错误地统计为 `0 B`，而是标记为无法访问。
+要看到这部分数据，只能用系统之外的身份去读：
+
+- **Shizuku**（推荐，免 Root）：用 ADB 调试身份运行命令。按 Shizuku 提示通过「无线调试」启动即可，授权后本 App 会自动切换到 Shizuku 级别。
+- **Root**：设备已 Root 时，App 会自动检测并优先使用。
+
+授权后无需重装或重启，回到首页会自动重新检测。
+
+### 实现方式
+
+特权通道不是「每读一个文件就起一次进程」，而是在整个扫描期间复用一个持久化的 shell 会话：
+
+```text
+AccessManager.detect()  →  ShellSession（su 或 Shizuku 子进程，一次建立）
+                                   │
+StorageScanner.scan()  →  ShellLister.list()  →  ls -lA（按批提交，一次多个目录）
+```
+
+这样十万级文件的扫描不会被进程创建开销拖垮；`ls` 的输出由 `LsParser` 解析并做了单元测试覆盖（不同 ROM 的 `ls` 日期格式不一致）。
+
+对于无法访问的目录，不会将其错误地统计为 `0 B`，而是标记为无法访问，并在扫描结果中单独计数。
 
 ## ⚡ Performance
 
@@ -187,22 +228,24 @@ DiskScope 是一个**纯本地工具**。
 
 ## 📦 Build
 
-确保已经安装：
+### 直接下载
 
-- Android Studio
-- Android SDK
-- JDK
+到 [Releases](https://github.com/sshpc/DiskScope/releases) 下载最新的 `app-release.apk` 安装即可，无需自行编译。
 
-然后：
+### 本地编译
 
-```bash
-git clone https://github.com/yourname/diskscope.git
-cd diskscope
-```
+需要：
 
-执行：
+- JDK 17
+- Android SDK（`compileSdk = 36`，`build-tools 36.0.0`）
 
 ```bash
+git clone git@github.com:sshpc/DiskScope.git
+cd DiskScope
+
+# 指定 SDK 路径（只需一次）
+echo "sdk.dir=$ANDROID_HOME" > local.properties
+
 ./gradlew assembleDebug
 ```
 
@@ -212,8 +255,39 @@ Windows：
 gradlew.bat assembleDebug
 ```
 
-APK：
+APK 位置：
 
 ```text
-app/build/outputs/apk/debug/app-debug.apk
+app/build/outputs/apk/debug/app-debug.apk      # 调试版
+app/build/outputs/apk/release/app-release.apk  # 发布版
+```
+
+### 运行单元测试
+
+`ls` 输出解析是特权通道里唯一依赖文本约定的部分，各 ROM 格式不一致，务必保持测试通过：
+
+```bash
+./gradlew testDebugUnitTest
+```
+
+### CI 与发布
+
+`.github/workflows/build.yml` 会在以下时机自动运行：
+
+| 触发 | 行为 |
+| --- | --- |
+| 推送到 `main` | 跑单测 + 构建 Release APK，产物存为 Actions artifact |
+| 推送 `v*` tag | 额外发布到 GitHub Releases，附带 APK 供直接下载 |
+| Pull Request | 仅验证编译与测试 |
+| 手动 | Actions 页面 Run workflow |
+
+发版流程：
+
+```bash
+# 1. 改 app/build.gradle.kts 里的 versionCode / versionName（versionCode 必须递增）
+# 2. 提交
+git add -A && git commit -m "chore: bump version to 1.1.0"
+# 3. 打 tag 并推送，CI 会自动构建并发布
+git tag -a v1.1.0 -m "DiskScope v1.1.0"
+git push origin main --tags
 ```

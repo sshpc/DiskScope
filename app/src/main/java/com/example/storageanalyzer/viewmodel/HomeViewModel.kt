@@ -3,15 +3,16 @@ package com.example.storageanalyzer.viewmodel
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.storageanalyzer.access.AccessLevel
+import com.example.storageanalyzer.access.AccessManager
+import com.example.storageanalyzer.access.Volume
 import com.example.storageanalyzer.data.FileNode
 import com.example.storageanalyzer.data.ScanResult
 import com.example.storageanalyzer.repository.StorageRepository
 import com.example.storageanalyzer.scanner.ScanState
 import com.example.storageanalyzer.util.AppSettings
 import com.example.storageanalyzer.util.DefaultSort
-import com.example.storageanalyzer.util.PermissionUtils
 import com.example.storageanalyzer.util.PostScanView
-import com.example.storageanalyzer.util.StorageVolumeInfo
 import com.example.storageanalyzer.util.ThemeMode
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -20,32 +21,42 @@ import kotlinx.coroutines.launch
 
 /**
  * 应用级 ViewModel（Activity 作用域，各页面共享）。
- * 持有扫描状态、存储卷、设置与目录树查询能力。
+ * 持有扫描状态、访问级别、存储卷、设置与目录树查询能力。
  */
 class HomeViewModel(app: Application) : AndroidViewModel(app) {
 
     private val repository = StorageRepository(app, viewModelScope)
 
     val scanState: StateFlow<ScanState> = repository.scanState
-    val volumes: StateFlow<List<StorageVolumeInfo>> = repository.volumes
+    val volumes: StateFlow<List<Volume>> = repository.volumes
     val settings: StateFlow<AppSettings> = repository.settings
     val treeVersion: StateFlow<Long> = repository.treeVersion
+    val accessLevel: StateFlow<AccessLevel> = repository.accessLevel
+    val accessSnapshot: StateFlow<AccessManager.Snapshot> = repository.accessSnapshot
+    val detecting: StateFlow<Boolean> = repository.detecting
 
-    private val _permissionGranted = MutableStateFlow(PermissionUtils.hasStoragePermission(app))
-    val permissionGranted: StateFlow<Boolean> = _permissionGranted.asStateFlow()
+    val accessManager get() = repository.accessManager
 
-    fun refreshPermissionState() {
-        _permissionGranted.value =
-            PermissionUtils.hasStoragePermission(getApplication())
-        if (_permissionGranted.value) {
-            repository.refreshVolumes()
+    /** 是否拥有任何可用权限 */
+    val hasAnyAccess: Boolean get() = accessLevel.value != AccessLevel.NONE
+
+    fun refreshAccess() {
+        viewModelScope.launch { repository.refreshAccess() }
+    }
+
+    /** 从系统设置页 / Shizuku 授权页返回时调用 */
+    fun onResumeRefresh() {
+        viewModelScope.launch {
+            repository.refreshAccess()
         }
     }
 
-    fun startScan(volume: StorageVolumeInfo) = repository.startScan(volume)
+    fun requestShizukuPermission() = repository.requestShizukuPermission()
+
+    fun startScan(volume: Volume) = repository.startScan(volume)
 
     fun startScanFirstVolume() {
-        volumes.value.firstOrNull()?.let { repository.startScan(it) }
+        volumes.value.firstOrNull { it.available }?.let { repository.startScan(it) }
     }
 
     fun cancelScan() = repository.cancelScan()
@@ -76,4 +87,10 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
     fun setDefaultSort(sort: DefaultSort) = repository.setDefaultSort(sort)
 
     fun setPostScanView(view: PostScanView) = repository.setPostScanView(view)
+
+    override fun onCleared() {
+        super.onCleared()
+        // 关闭特权 shell，避免 App 退出后残留一个 su / sh 子进程
+        repository.release()
+    }
 }

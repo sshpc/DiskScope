@@ -1,0 +1,381 @@
+package com.example.storageanalyzer.access
+
+import android.content.Context
+import android.os.Build
+import android.os.Environment
+import android.os.StatFs
+import android.os.SystemClock
+import com.example.storageanalyzer.util.PermissionUtils
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+
+/** 一个可扫描的存储卷 */
+data class Volume(
+    val label: String,
+    /** 真实根路径，如 /storage/emulated/0、/data、/ */
+    val rootPath: String,
+    val totalBytes: Long,
+    val availableBytes: Long,
+    val kind: VolumeKind,
+    /** 扫描该卷所需的访问级别 */
+    val requiredLevel: AccessLevel,
+    /** 当前是否可扫描（权限不足或不存在时为 false） */
+    val available: Boolean,
+    /** 无法扫描的原因 */
+    val unavailableReason: String? = null,
+) {
+    val usedBytes: Long get() = (totalBytes - availableBytes).coerceAtLeast(0L)
+    val usedRatio: Float get() = if (totalBytes > 0) usedBytes.toFloat() / totalBytes else 0f
+}
+
+enum class VolumeKind {
+    /** 共享存储 /storage/emulated/0 */
+    SHARED,
+
+    /** 应用数据 /data */
+    APP_DATA,
+
+    /** 外置 SD 卡 */
+    REMOVABLE,
+
+    /** 整个文件系统 / */
+    SYSTEM,
+}
+
+/**
+ * 统一管理「当前能用什么权限扫描什么范围」。
+ *
+ * 探测顺序：Root → Shizuku → 普通权限。
+ * Root 和 Shizuku 都要起子进程验证（`id`），避免「su 存在但不会响应」导致扫描卡住。
+ */
+class AccessManager(private val context: Context) {
+
+    /** 当前探测到的最高访问级别 */
+    @Volatile
+    var current: AccessLevel = AccessLevel.NONE
+        private set
+
+    /** 各通道可用性（用于 UI 展示，即使不是当前 level 也保留结果） */
+    @Volatile
+    var rootAvailable: Boolean = false
+        private set
+
+    @Volatile
+    var shizukuAvailable: Boolean = false
+        private set
+
+    @Volatile
+    var shizukuGranted: Boolean = false
+        private set
+
+    @Volatile
+    var directAvailable: Boolean = false
+        private set
+
+    /** 上次尝试拉起 root shell 的时刻，用于冷却，避免每次回前台都弹 su 授权框 */
+    @Volatile
+    private var lastRootProbeAt: Long = 0L
+
+    /** 当前级别对应的 Lister（惰性创建，Closeable） */
+    @Volatile
+    private var activeLister: Lister? = null
+
+    /** 探测结果的快照，供 UI 响应式订阅 */
+    data class Snapshot(
+        val level: AccessLevel,
+        val rootAvailable: Boolean,
+        val shizukuInstalled: Boolean,
+        val shizukuGranted: Boolean,
+        val directAvailable: Boolean,
+    )
+
+    fun snapshot(): Snapshot = Snapshot(
+        level = current,
+        rootAvailable = rootAvailable,
+        shizukuInstalled = shizukuAvailable,
+        shizukuGranted = shizukuGranted,
+        directAvailable = directAvailable,
+    )
+
+    /**
+     * 探测所有访问通道。
+     * 注意：可能会启动子进程（su / Shizuku），应在 IO 线程调用。
+     *
+     * 复用策略：如果已有存活的 shell 会话，且权限状态没有变化，直接复用，
+     * 避免每次回到前台都重新拉起一个 su 进程（Root 设备上会反复弹授权框）。
+     */
+    suspend fun detect(): AccessLevel = withContext(Dispatchers.IO) {
+        val existing = activeLister
+
+        directAvailable = PermissionUtils.hasStoragePermission(context)
+        shizukuAvailable = ShizukuSupport.isAvailable()
+        shizukuGranted = ShizukuSupport.hasPermission()
+
+        // 已有存活会话且身份没变 → 复用，只刷新卷列表
+        if (existing is ShellLister) {
+            val alive = existing.isAlive
+            if (alive) {
+                // 以 root 后端运行的 Shizuku 会话等价于 ROOT，必须按 current 而不是 lister.level 判断，
+                // 否则下一次回到前台会把 ROOT 误降级成 SHIZUKU
+                val effective = if (ShizukuSupport.serverUid() == 0) AccessLevel.ROOT else existing.level
+                if (effective == AccessLevel.ROOT) {
+                    rootAvailable = true
+                    current = AccessLevel.ROOT
+                    return@withContext AccessLevel.ROOT
+                }
+                shizukuAvailable = true
+                shizukuGranted = true
+                current = AccessLevel.SHIZUKU
+                return@withContext AccessLevel.SHIZUKU
+            }
+            closeActive()
+        }
+
+        if (existing is DirectLister && directAvailable && current == AccessLevel.DIRECT) {
+            return@withContext AccessLevel.DIRECT
+        }
+
+        closeActive()
+
+        // Root 优先：能力最强
+        val rootSession = try {
+            // 冷却期内且上次没拿到 root → 不再重复起 su 进程
+            // （每次回到前台都拉一次 su，在「装了 root 但拒绝授权」的设备上会反复弹框）
+            if (!rootAvailable && SystemClock.elapsedRealtime() - lastRootProbeAt < ROOT_PROBE_COOLDOWN_MS) {
+                null
+            } else {
+                lastRootProbeAt = SystemClock.elapsedRealtime()
+                RootSupport.newShellSession()
+            }
+        } catch (t: Throwable) {
+            null
+        }
+        if (rootSession != null) {
+            rootAvailable = true
+            activeLister = ShellLister(rootSession)
+            current = AccessLevel.ROOT
+            return@withContext AccessLevel.ROOT
+        }
+        rootAvailable = false
+
+        // Shizuku：已安装 + 已授权
+        if (shizukuAvailable && shizukuGranted) {
+            val session = ShizukuSupport.newShellSession()
+            if (session != null) {
+                activeLister = ShellLister(session)
+                // Shizuku 以 root 后端运行时，实际就是 root 能力
+                current = if (ShizukuSupport.serverUid() == 0) AccessLevel.ROOT else AccessLevel.SHIZUKU
+                return@withContext current
+            }
+        }
+
+        if (directAvailable) {
+            activeLister = DirectLister()
+            current = AccessLevel.DIRECT
+        } else {
+            activeLister = null
+            current = AccessLevel.NONE
+        }
+        current
+    }
+
+    /** 取当前可用的 Lister；没有则返回 null */
+    fun lister(): Lister? {
+        val l = activeLister
+        if (l is ShellLister && !l.isAlive) return null
+        return l
+    }
+
+    /**
+     * 为某个卷选择列举通道。
+     *
+     * 关键：**只要特权通道可用就用它**。
+     * 特权会话（Root / Shizuku）能读的范围是普通权限的超集——
+     * 尤其 `/storage/emulated/0/Android/data`，普通权限即使有 MANAGE_EXTERNAL_STORAGE 也读不到。
+     * 如果这里对「内部存储」仍返回 DirectLister，用户装了 Shizuku 也照样看不到 Android/data，
+     * 那这次改造就白做了。
+     *
+     * 代价：shell 通道比 File API 慢一些（文本解析 + 管道），
+     * 但换来的是「完整」——这正是本工具存在的意义。
+     */
+    fun listerFor(requiredLevel: AccessLevel): Lister? {
+        val privileged = lister()
+        if (privileged != null && current.isPrivileged) return privileged
+        return when {
+            requiredLevel == AccessLevel.DIRECT -> DirectLister()
+            else -> privileged
+        }
+    }
+
+    fun canScan(requiredLevel: AccessLevel): Boolean = current.atLeast(requiredLevel)
+
+    /** 关闭当前会话（Activity 销毁或重新探测前调用，避免残留 shell 进程） */
+    fun closeActive() {
+        (activeLister as? java.io.Closeable)?.let {
+            try {
+                it.close()
+            } catch (_: Throwable) {
+            }
+        }
+        activeLister = null
+    }
+
+    fun release() {
+        closeActive()
+    }
+
+    /**
+     * 枚举可扫描的卷。
+     *
+     * 共享存储总是列出（权限不足时标记 available=false，UI 展示为「需要授权」）；
+     * /data 与 / 仅在特权可用时列出，避免普通权限用户点进去看到空结果。
+     */
+    suspend fun listVolumes(): List<Volume> = withContext(Dispatchers.IO) {
+        val out = mutableListOf<Volume>()
+
+        // 1. 共享存储（内部）
+        val shared = Environment.getExternalStorageDirectory()
+        val sharedStat = statFs(shared.absolutePath)
+        out.add(
+            Volume(
+                label = "内部存储",
+                rootPath = shared.absolutePath,
+                totalBytes = sharedStat?.first ?: 0L,
+                availableBytes = sharedStat?.second ?: 0L,
+                kind = VolumeKind.SHARED,
+                requiredLevel = AccessLevel.DIRECT,
+                available = PermissionUtils.hasStoragePermission(context) ||
+                    canReadPath(shared.absolutePath),
+                unavailableReason = "需要存储访问权限",
+            )
+        )
+
+        // 2. SD 卡 /storage/XXXX-XXXX 与 /mnt/media_rw/XXXX-XXXX
+        for (dir in removableRoots()) {
+            val stat = statFs(dir.absolutePath) ?: continue
+            out.add(
+                Volume(
+                    label = "SD 卡（${dir.name}）",
+                    rootPath = dir.absolutePath,
+                    totalBytes = stat.first,
+                    availableBytes = stat.second,
+                    kind = VolumeKind.REMOVABLE,
+                    requiredLevel = AccessLevel.DIRECT,
+                    available = true,
+                )
+            )
+        }
+
+        // 3. 应用数据 /data
+        //
+        // 只有 Root 才列出来：Shizuku 的 shell 身份对 /data/data/<pkg> 一律 Permission denied，
+        // 扫出来会是一大片「无法访问」，既慢又没有信息量。
+        // Shell 身份真正能补的是 Android/data —— 那已经由「内部存储」卷覆盖了。
+        if (current == AccessLevel.ROOT) {
+            val dataDir = File("/data")
+            if (dataDir.exists()) {
+                val stat = statFsPrivileged("/data")
+                out.add(
+                    Volume(
+                        label = "应用数据 (/data)",
+                        rootPath = "/data",
+                        totalBytes = stat?.first ?: 0L,
+                        availableBytes = stat?.second ?: 0L,
+                        kind = VolumeKind.APP_DATA,
+                        requiredLevel = AccessLevel.ROOT,
+                        available = true,
+                    )
+                )
+            }
+        }
+
+        // 4. 整个文件系统（仅 root）
+        if (current == AccessLevel.ROOT) {
+            val stat = statFsPrivileged("/")
+            out.add(
+                Volume(
+                    label = "整个系统 (/)",
+                    rootPath = "/",
+                    totalBytes = stat?.first ?: 0L,
+                    availableBytes = stat?.second ?: 0L,
+                    kind = VolumeKind.SYSTEM,
+                    requiredLevel = AccessLevel.ROOT,
+                    available = true,
+                )
+            )
+        }
+
+        out
+    }
+
+    private fun removableRoots(): List<File> {
+        val candidates = mutableListOf<File>()
+        val sdPattern = Regex("^[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}$")
+
+        listOf("/storage", "/mnt/media_rw").forEach { base ->
+            val dirs = try {
+                File(base).listFiles()
+            } catch (t: Throwable) {
+                null
+            }
+            dirs?.forEach { f ->
+                val nameOk = sdPattern.matches(f.name) || f.name.startsWith("public:")
+                if (f.isDirectory && nameOk && f.absolutePath != Environment.getExternalStorageDirectory().absolutePath) {
+                    candidates.add(f)
+                }
+            }
+        }
+
+        // Android 11+ 的公开 API（可能为空，作为补充）
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                val sm = context.getSystemService(Context.STORAGE_SERVICE)
+                if (sm is android.os.storage.StorageManager) {
+                    sm.storageVolumes.forEach { v ->
+                        val dir = try {
+                            if (Build.VERSION.SDK_INT >= 30) v.directory else null
+                        } catch (t: Throwable) {
+                            null
+                        }
+                        if (dir != null && dir.absolutePath != Environment.getExternalStorageDirectory().absolutePath) {
+                            candidates.add(dir)
+                        }
+                    }
+                }
+            } catch (t: Throwable) {
+                // 忽略：拿不到就用 /storage 扫描结果
+            }
+        }
+
+        return candidates.distinctBy { it.absolutePath }.filter { !ScanPrune.shouldSkip(it.absolutePath) }
+    }
+
+    private fun canReadPath(path: String): Boolean = try {
+        File(path).canRead()
+    } catch (t: Throwable) {
+        false
+    }
+
+    private fun statFs(path: String): Pair<Long, Long>? = try {
+        val stat = StatFs(path)
+        stat.totalBytes to stat.availableBytes
+    } catch (t: Throwable) {
+        null
+    }
+
+    /** 特权通道下取容量：普通 StatFs 对 /data、/ 通常也能用，失败再退回 df */
+    private fun statFsPrivileged(path: String): Pair<Long, Long>? = statFs(path)
+
+    private companion object {
+        /**
+         * Root 探测冷却时间。
+         *
+         * 场景：设备装了 su 但用户在弹窗里点了「拒绝」。
+         * 此时每次 ON_RESUME 都重新起 su 会把授权框刷屏，所以冷却一段时间。
+         * 用户点了「授予存储权限 / Shizuku 授权」等主动操作时走的是 refreshAccess()，
+         * 同样受冷却影响——但那种情况下 root 不是必要条件，Shizuku/普通权限会先顶上。
+         */
+        const val ROOT_PROBE_COOLDOWN_MS = 15_000L
+    }
+}

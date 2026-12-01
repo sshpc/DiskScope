@@ -26,13 +26,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.example.storageanalyzer.access.Volume
 import com.example.storageanalyzer.util.FormatUtils
-import com.example.storageanalyzer.util.StorageVolumeInfo
 
 /** 存储空间概览：圆环 + 已使用/剩余/总容量 */
 @Composable
 fun StorageOverview(
-    volume: StorageVolumeInfo,
+    volume: Volume,
     modifier: Modifier = Modifier,
     ringSize: Dp = 140.dp,
 ) {

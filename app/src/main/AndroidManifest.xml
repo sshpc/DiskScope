@@ -7,6 +7,9 @@
       - API 26-28 (Android 8.x/9): READ_EXTERNAL_STORAGE 运行时权限
       - API 29 (Android 10): READ_EXTERNAL_STORAGE + requestLegacyExternalStorage
       - API 30+ (Android 11+): MANAGE_EXTERNAL_STORAGE（所有文件访问权限）
+
+      以上只能访问「共享存储」。Android/data、/data 等目录必须借助
+      Root 或 Shizuku（ADB 身份）才能读取，见 access/ 包。
     -->
     <uses-permission
         android:name="android.permission.READ_EXTERNAL_STORAGE"
@@ -18,6 +21,14 @@
     <uses-permission
         android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
         tools:ignore="ScopedStorage" />
+
+    <!--
+      Shizuku 授权权限：由 Shizuku / Sui 提供，普通安装时不存在也不影响启动
+      （只有真正调用 Shizuku API 时才需要）。
+    -->
+    <uses-permission
+        android:name="moe.shizuku.manager.permission.API_V23"
+        tools:ignore="ProtectedPermissions" />
 
     <!-- 本应用为纯本地工具，不需要 INTERNET 权限，所有数据仅保存在本机 -->
 
@@ -47,6 +58,19 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
         </provider>
+
+        <!--
+          Shizuku binder 入口。android:permission 用系统级权限保护，
+          防止其他普通应用探测本 Provider。
+        -->
+        <provider
+            android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="${applicationId}.shizuku"
+            android:multiprocess="false"
+            android:enabled="true"
+            android:exported="true"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+
     </application>
 
 </manifest>

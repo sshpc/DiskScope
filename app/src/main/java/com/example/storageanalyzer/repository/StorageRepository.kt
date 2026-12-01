@@ -1,6 +1,9 @@
 package com.example.storageanalyzer.repository
 
 import android.content.Context
+import com.example.storageanalyzer.access.AccessLevel
+import com.example.storageanalyzer.access.AccessManager
+import com.example.storageanalyzer.access.Volume
 import com.example.storageanalyzer.data.FileNode
 import com.example.storageanalyzer.data.ScanResult
 import com.example.storageanalyzer.scanner.ScanManager
@@ -9,8 +12,6 @@ import com.example.storageanalyzer.scanner.StorageScanner
 import com.example.storageanalyzer.util.AppSettings
 import com.example.storageanalyzer.util.FileUtils
 import com.example.storageanalyzer.util.SettingsStore
-import com.example.storageanalyzer.util.StorageUtils
-import com.example.storageanalyzer.util.StorageVolumeInfo
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -33,13 +34,36 @@ class StorageRepository(
     private val scanner = StorageScanner()
     private val scanManager = ScanManager(scanner)
 
+    val accessManager = AccessManager(appContext)
+
     val scanState: StateFlow<ScanState> = scanManager.state
 
     private val settingsStore = SettingsStore(appContext)
     val settings: StateFlow<AppSettings> = settingsStore.settings
 
-    private val _volumes = MutableStateFlow<List<StorageVolumeInfo>>(emptyList())
-    val volumes: StateFlow<List<StorageVolumeInfo>> = _volumes.asStateFlow()
+    private val _volumes = MutableStateFlow<List<Volume>>(emptyList())
+    val volumes: StateFlow<List<Volume>> = _volumes.asStateFlow()
+
+    /** 当前访问级别（NONE 表示没权限） */
+    private val _accessLevel = MutableStateFlow(AccessLevel.NONE)
+    val accessLevel: StateFlow<AccessLevel> = _accessLevel.asStateFlow()
+
+    /** 权限探测结果快照（含 Root/Shizuku 各自可用性，驱动 UI 的授权入口） */
+    private val _accessSnapshot = MutableStateFlow(
+        com.example.storageanalyzer.access.AccessManager.Snapshot(
+            level = AccessLevel.NONE,
+            rootAvailable = false,
+            shizukuInstalled = false,
+            shizukuGranted = false,
+            directAvailable = false,
+        )
+    )
+    val accessSnapshot: StateFlow<com.example.storageanalyzer.access.AccessManager.Snapshot> =
+        _accessSnapshot.asStateFlow()
+
+    /** 权限探测是否完成 */
+    private val _detecting = MutableStateFlow(true)
+    val detecting: StateFlow<Boolean> = _detecting.asStateFlow()
 
     /** 目录树版本号：删除等修改后递增，驱动 UI 立即刷新（无需重新扫描） */
     private val _treeVersion = MutableStateFlow(0L)
@@ -50,25 +74,87 @@ class StorageRepository(
     private var filesIndex: List<FileNode> = emptyList()
 
     init {
-        refreshVolumes()
+        scope.launch { refreshAccess() }
     }
 
-    fun refreshVolumes() {
-        scope.launch(Dispatchers.IO) {
-            _volumes.value = StorageUtils.getVolumes()
+    /** 重新探测权限 + 刷新卷列表（Android 11+ 需在系统设置里授权后回到 App 调用） */
+    suspend fun refreshAccess(): AccessLevel = withContext(Dispatchers.IO) {
+        _detecting.value = true
+        try {
+            val level = accessManager.detect()
+            _accessLevel.value = level
+            _accessSnapshot.value = accessManager.snapshot()
+            _volumes.value = accessManager.listVolumes()
+            level
+        } finally {
+            _detecting.value = false
         }
     }
 
-    fun startScan(volume: StorageVolumeInfo) {
-        val rootFile = File(volume.rootPath)
+    fun refreshVolumesAsync() {
+        scope.launch {
+            _accessLevel.value = accessManager.current
+            _accessSnapshot.value = accessManager.snapshot()
+            _volumes.value = accessManager.listVolumes()
+        }
+    }
+
+    /** 请求 Shizuku 授权；授权结果通过回调刷新状态 */
+    fun requestShizukuPermission() {
+        com.example.storageanalyzer.access.ShizukuSupport.requestPermission()
+    }
+
+    /** 释放特权 shell 会话（Activity 销毁时调用） */
+    fun release() {
+        accessManager.release()
+    }
+
+    fun startScan(volume: Volume) {
+        val level = accessManager.current
+        val lister = accessManager.listerFor(volume.requiredLevel)
+        if (lister == null) {
+            // 特权会话可能已被系统回收：明确报错而不是静默什么都不做
+            scanManager.failWith(
+                if (volume.requiredLevel.isPrivileged) {
+                    "特权通道不可用：请确认 Root 或 Shizuku 仍在运行，并重新授权。"
+                } else {
+                    "没有可用的存储读取权限。"
+                }
+            )
+            return
+        }
         scanManager.startScan(
             scope = scope,
-            rootFile = rootFile,
+            rootPath = volume.rootPath,
             rootLabel = volume.label,
+            lister = lister,
+            level = level,
+            prunePath = pruneFor(volume.rootPath),
             onComplete = { result ->
                 buildFilesIndex(result)
             },
         )
+    }
+
+    /**
+     * 扫描根为 / 时的剪枝规则。
+     *
+     * 关键点：`/data/media/0` 与 `/storage/emulated/0` 是**同一份数据**的两种视图
+     * （前者是 FUSE/sdcardfs 的底层目录，后者是用户可见路径）。
+     * 若两个都扫，同一份照片会被统计两次，总占用直接虚高。
+     * 因此扫 / 时用 /data/media 代表这份数据，跳过 /storage/emulated。
+     */
+    private fun pruneFor(rootPath: String): (String) -> Boolean {
+        if (rootPath.trimEnd('/') != "") {
+            return { false }
+        }
+        return { path ->
+            path == "/proc" || path.startsWith("/proc/") ||
+                path == "/sys" || path.startsWith("/sys/") ||
+                path == "/dev" || path.startsWith("/dev/") ||
+                path == "/acct" || path == "/config" || path == "/d" || path == "/seccomp" ||
+                path == "/storage/emulated" || path.startsWith("/storage/emulated/")
+        }
     }
 
     fun cancelScan() {
@@ -101,6 +187,12 @@ class StorageRepository(
             else -> null
         }
 
+    /** 规范化扫描根路径，供「结果是否属于当前卷」的判断使用 */
+    fun sameVolume(a: String, b: String): Boolean =
+        normalize(a) == normalize(b)
+
+    private fun normalize(path: String): String = path.trimEnd('/').ifEmpty { "/" }
+
     /** 根节点（用于目录浏览） */
     val rootNode: FileNode?
         get() = currentResult?.root
@@ -111,7 +203,9 @@ class StorageRepository(
         if (path == root.path) return root
         var node: FileNode = root
         val rootPath = root.path.trimEnd('/')
-        val relative = if (path.startsWith(rootPath)) {
+        val relative = if (rootPath == "" || rootPath == "/") {
+            path.trimStart('/')
+        } else if (path.startsWith(rootPath)) {
             path.substring(rootPath.length).trimStart('/')
         } else {
             return null
@@ -162,15 +256,20 @@ class StorageRepository(
 
     /**
      * 删除节点（磁盘 + 目录树同步扣减统计），在 IO 线程执行。
-     * 返回是否成功。
+     * 特权路径（/data、Android/data）下用 shell 的 rm -rf，普通路径用 File API。
      */
     suspend fun deleteNode(node: FileNode): Boolean = withContext(Dispatchers.IO) {
-        val ok = FileUtils.deleteOnDisk(node)
+        val ok = FileUtils.deleteOnDisk(
+            appContext,
+            node.path,
+            node.isDirectory,
+            accessManager.current,
+            accessManager.lister(),
+        )
         if (ok) {
             withContext(Dispatchers.Default) {
                 val parent = node.parent
                 parent?.removeChild(node)
-                // 沿祖先链扣减统计：目录需扣减自身
                 val (bytes, files, dirs) = nodeStats(node)
                 parent?.subtractStats(bytes, files, dirs)
             }

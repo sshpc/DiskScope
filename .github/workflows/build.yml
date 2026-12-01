@@ -1,0 +1,112 @@
+name: Build APK
+
+# 触发条件：
+# - 手动运行（任何人都能在 Actions 页面点 Run workflow）
+# - 推送 tag（v1.1.0 这类）时自动构建并发布 Release
+# - 主分支源码变化时验证可编译（不发布）
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+    branches:
+      - main
+    paths-ignore:
+      - '**.md'
+      - 'image/**'
+      - '.gitignore'
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Assemble & Test
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      # 缓存 Gradle 依赖，第二次构建会快很多
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
+
+      - name: Run unit tests
+        run: ./gradlew testDebugUnitTest --stacktrace
+
+      - name: Build release APK
+        run: ./gradlew assembleRelease --stacktrace
+
+      - name: Upload test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-test-report
+          path: app/build/reports/tests/
+          retention-days: 7
+          if-no-files-found: ignore
+
+      # 普通分支构建：只留 artifact，不发布
+      - name: Upload APK (branch build)
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-release-apk
+          path: app/build/outputs/apk/release/app-release.apk
+          retention-days: 14
+
+      - name: Read version info
+        id: version
+        run: |
+          # head -1：万一以后注释里也出现 versionName，避免输出多行破坏 GITHUB_OUTPUT
+          version_name=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts | head -1)
+          version_code=$(grep -oP 'versionCode\s*=\s*\K[0-9]+' app/build.gradle.kts | head -1)
+          apk_size=$(du -h app/build/outputs/apk/release/app-release.apk | cut -f1)
+          echo "name=$version_name" >> "$GITHUB_OUTPUT"
+          echo "code=$version_code" >> "$GITHUB_OUTPUT"
+          echo "size=$apk_size" >> "$GITHUB_OUTPUT"
+          echo "读取到版本 $version_name ($version_code), APK $apk_size"
+
+      # tag 构建：发布到 GitHub Releases，附 APK 供直接下载安装
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: DiskScope v${{ steps.version.outputs.name }}
+          tag_name: ${{ github.ref_name }}
+          files: app/build/outputs/apk/release/app-release.apk
+          generate_release_notes: false
+          body: |
+            ## DiskScope v${{ steps.version.outputs.name }}
+
+            版本号 `${{ steps.version.outputs.name }}`（versionCode ${{ steps.version.outputs.code }}）· APK ${{ steps.version.outputs.size }}
+
+            ### 本次更新
+            - 新增 Root / Shizuku 特权访问通道，可扫描 `Android/data`、`Android/obb` 与 `/data`
+            - 自动探测并优先使用最高可用权限，启动时显示当前访问级别与能力清单
+            - 支持切换扫描范围：内部存储 / SD 卡 / 应用数据 `/data` / 整个系统 `/`
+            - 扫描器改为分层批量列举，支持虚拟文件系统剪枝与重复挂载视图去重
+            - 特权路径下的文件同样支持打开、分享、删除
+
+            ### 安装说明
+            APK 使用 debug 签名（个人工具，便于直接安装）。覆盖安装即可保留数据。
+
+            > 读取 `Android/data` 需要 Shizuku 或 Root。Android 11+ 起该系统目录对普通应用屏蔽，
+            > 这是系统行为，`MANAGE_EXTERNAL_STORAGE` 也无法覆盖。详见 README 的 Storage Permission 一节。
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

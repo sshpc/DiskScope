@@ -62,6 +62,12 @@ fun FileDetailScreen(
     }
     var showDeleteConfirm by remember { mutableStateOf(false) }
 
+    // 打开/分享特权路径需要先把文件复制到应用缓存
+    val level = viewModel.accessLevel.value
+    val lister = viewModel.accessManager.lister()
+    val cachesLocally = node != null && !node.isDirectory &&
+        FileUtils.isLocallyReadable(node.path)
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -130,17 +136,29 @@ fun FileDetailScreen(
                 Spacer(Modifier.height(20.dp))
 
                 if (!node.isDirectory) {
+                    if (!cachesLocally) {
+                        Text(
+                            text = "该文件位于受保护目录，打开/分享时会先复制到应用缓存。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(bottom = 8.dp),
+                        )
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Button(
                             onClick = {
-                                val ok = FileUtils.openFile(context, node)
+                                val ok = FileUtils.openFile(context, node, level, lister)
                                 if (!ok) {
                                     Toast.makeText(
                                         context,
-                                        "没有找到可以打开此文件的应用。",
+                                        if (!cachesLocally) {
+                                            "无法读取该文件，请确认已授予 Root 或 Shizuku 权限。"
+                                        } else {
+                                            "没有找到可以打开此文件的应用。"
+                                        },
                                         Toast.LENGTH_SHORT,
                                     ).show()
                                 }
@@ -153,7 +171,13 @@ fun FileDetailScreen(
                         }
                         OutlinedButton(
                             onClick = {
-                                FileUtils.shareFile(context, node)
+                                if (!FileUtils.shareFile(context, node, level, lister)) {
+                                    Toast.makeText(
+                                        context,
+                                        "无法读取该文件，请确认已授予 Root 或 Shizuku 权限。",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
                             },
                             modifier = Modifier.weight(1f),
                         ) {
