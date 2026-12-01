@@ -1,9 +1,55 @@
-*.iml
-.gradle
-/local.properties
-/.idea
-.DS_Store
-/build
+# ---- 构建产物 ----
+# "/build" 只匹配根目录，所以必须单独忽略各模块的 build 目录
+build/
+*/build/
+/app/build/
 /captures
 .externalNativeBuild
 .cxx
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+output-metadata.json
+baselineProfiles/
+
+# ---- Gradle ----
+.gradle/
+/.gradle/
+gradle-app.setting
+!gradle-wrapper.jar
+.gradletasknamecache
+
+# ---- Kotlin（2.x 会在项目根生成会话目录）----
+.kotlin/
+*.kotlin_module
+
+# ---- 本地配置（含 SDK 路径、签名信息，绝不能提交）----
+/local.properties
+local.properties
+*.jks
+*.keystore
+!debug.keystore
+keystore.properties
+signing.properties
+google-services.json
+
+# ---- IDE ----
+.idea/
+*.iml
+*.iws
+*.ipr
+.vscode/
+.DS_Store
+Thumbs.db
+
+# ---- 测试与报告 ----
+/app/build/reports/
+/app/build/test-results/
+*.hprof
+lint-results*.html
+lint-results*.xml
+
+# ---- 其它 ----
+*.log
