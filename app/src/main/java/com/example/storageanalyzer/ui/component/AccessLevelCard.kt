@@ -39,6 +39,7 @@ fun AccessLevelCard(
     rootAvailable: Boolean,
     shizukuInstalled: Boolean,
     shizukuGranted: Boolean,
+    safTreeCount: Int,
     onRequestStorage: () -> Unit,
     onRequestShizuku: () -> Unit,
     onOpenShizukuHelp: () -> Unit,
@@ -47,7 +48,8 @@ fun AccessLevelCard(
     val isFull = level == AccessLevel.ROOT
     val container = when {
         isFull -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
-        level == AccessLevel.SHIZUKU -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)
+        level.isPrivileged -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)
+        level == AccessLevel.SAF -> MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.45f)
         level == AccessLevel.DIRECT -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
         else -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f)
     }
@@ -86,8 +88,10 @@ fun AccessLevelCard(
                 Spacer(Modifier.height(6.dp))
                 Text(
                     text = buildString {
-                        if (level.atLeast(AccessLevel.DIRECT)) {
-                            append("Android/data、/data 等目录需要更高权限。")
+                        if (level.canReadRestrictedDirs) {
+                            append("已可读取 Android/data 等受限目录。")
+                        } else if (level.atLeast(AccessLevel.DIRECT)) {
+                            append("Android/data 需要 SAF 授权、Shizuku 或 Root 才能读取。")
                         } else {
                             append("尚未授权，无法扫描任何目录。")
                         }
@@ -110,22 +114,30 @@ fun AccessLevelCard(
                 Spacer(Modifier.height(8.dp))
             }
 
-            // Shizuku：已授权会直接体现为 SHIZUKU/ROOT，此处只在缺失时提示
-            if (!shizukuGranted) {
-                if (shizukuInstalled) {
-                    OutlinedButton(
-                        onClick = onRequestShizuku,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("通过 Shizuku 授权（免 Root）")
+            // 入口：SAF / Shizuku / Root 都集中在「特权与 SAF」页面
+            OutlinedButton(
+                onClick = onOpenShizukuHelp,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    if (level.canReadRestrictedDirs) {
+                        "管理特权与 SAF 授权"
+                    } else if (safTreeCount > 0) {
+                        "管理特权与 SAF 授权（已授权 $safTreeCount 个目录）"
+                    } else {
+                        "读取 Android/data（SAF / Shizuku / Root）"
                     }
-                } else if (!rootAvailable) {
-                    OutlinedButton(
-                        onClick = onOpenShizukuHelp,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("如何读取 Android/data？")
-                    }
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+
+            // 已安装 Shizuku 但未授权时，直接给一个快捷入口
+            if (shizukuInstalled && !shizukuGranted) {
+                Button(
+                    onClick = onRequestShizuku,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("向 Shizuku 申请授权")
                 }
                 Spacer(Modifier.height(8.dp))
             }
@@ -133,7 +145,7 @@ fun AccessLevelCard(
             // 能力清单
             Spacer(Modifier.height(4.dp))
             CapabilityRow("共享存储（照片、下载、文档）", level.atLeast(AccessLevel.DIRECT))
-            CapabilityRow("Android/data、Android/obb", level.atLeast(AccessLevel.SHIZUKU))
+            CapabilityRow("Android/data、Android/obb", level.canReadRestrictedDirs || safTreeCount > 0)
             CapabilityRow("应用私有数据、系统分区", level == AccessLevel.ROOT)
         }
     }

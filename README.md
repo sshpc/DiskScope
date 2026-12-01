@@ -114,12 +114,15 @@ app/
 └── src/main/java/
     └── com/example/storageanalyzer/
 
-        access/                 ← 访问权限抽象层
-            AccessLevel.kt      访问级别（NONE/DIRECT/SHIZUKU/ROOT）
-            AccessManager.kt    权限探测、存储卷枚举、会话管理
+        access/                 ← 访问通道抽象层
+            AccessLevel.kt      通道枚举（NONE/DIRECT/SAF/SHIZUKU/ROOT）
+            AccessManager.kt    通道探测、存储卷枚举、会话与 SAF 授权管理
             AccessProviders.kt  Root / Shizuku 通道实现与探测
-            Lister.kt           目录列举接口（屏蔽 File API 与 shell 差异）
-            DirectLister.kt     普通权限实现
+            Lister.kt           目录列举接口（屏蔽三种通道的差异）
+            DirectLister.kt     普通权限实现（File API）
+            SafLister.kt        SAF 实现（ContentResolver 查询）
+            SafGrantStore.kt    SAF 授权持久化与 document id ↔ 路径映射
+            SafTree.kt          SAF 授权树
             ShellLister.kt      特权 shell 实现（批量 ls）
             ShellSession.kt     持久化 shell 会话（请求-标记响应协议）
             LsParser.kt         ls -lA 输出解析
@@ -149,32 +152,52 @@ app/
             SettingsStore.kt
 ```
 
-单元测试在 `app/src/test/java/.../access/LsParserTest.kt`，覆盖各 ROM 的 `ls` 输出格式差异。
+单元测试在 `app/src/test/java/.../access/`：
+
+- `LsParserTest`（15 项）：各 ROM 的 `ls -lA` 输出格式差异
+- `SafGrantStoreTest`（13 项）：SAF document id ↔ 路径映射
 
 ## 🔐 Storage Permission
 
 Android 从 Scoped Storage 开始限制应用对文件系统的访问，因此 DiskScope **无法像 Windows 上的 WizTree 那样无条件访问整个磁盘**。
 
-可扫描范围取决于当前拥有的**访问级别**。App 会在启动时自动探测，并按能力从弱到强选择最高可用通道：
+可扫描范围取决于当前拥有的**访问通道**。这些通道不是一条强弱阶梯，而是几条能力各异的路径，可以同时存在：
 
-| 级别 | 获取方式 | 能扫描的范围 |
-| --- | --- | --- |
-| 普通权限 | `MANAGE_EXTERNAL_STORAGE`（Android 11+）或 `READ_EXTERNAL_STORAGE` | 共享存储 `/storage/emulated/0` |
-| Shizuku | Shizuku / Sui 以 ADB（shell）身份授权 | 共享存储 + `Android/data`、`Android/obb` |
-| Root | `su` 授权 | 整个磁盘：`/data`、系统分区 |
+| 通道 | 获取方式 | 能扫描的范围 | 速度 |
+| --- | --- | --- | --- |
+| 普通权限 | `MANAGE_EXTERNAL_STORAGE`（Android 11+）或 `READ_EXTERNAL_STORAGE` | 共享存储 `/storage/emulated/0` | 最快 |
+| **SAF** | 用户用系统文件选择器亲手授权目录 | 被授权的目录树（含 `Android/data`） | 慢 |
+| Shizuku | Shizuku / Sui 以 ADB（shell）身份授权 | `Android/data`、`Android/obb` | 快 |
+| Root | `su` 授权 | 整个磁盘：`/data`、系统分区 | 快 |
 
-### 为什么 `Android/data` 需要额外权限
+在 App 内的「特权与 SAF」页面可以查看和管理全部通道。
+
+### 为什么 `Android/data` 需要额外授权
 
 Android 11 起，系统在文件 API 层面**屏蔽**了 `Android/data` 与 `Android/obb`——连「所有文件访问权限」（MANAGE_EXTERNAL_STORAGE）也不覆盖它们。这是系统行为，不是本 App 的缺陷。
 
-要看到这部分数据，只能用系统之外的身份去读：
+要读到这部分数据，只有三条路，任选其一即可：
 
-- **Shizuku**（推荐，免 Root）：用 ADB 调试身份运行命令。按 Shizuku 提示通过「无线调试」启动即可，授权后本 App 会自动切换到 Shizuku 级别。
-- **Root**：设备已 Root 时，App 会自动检测并优先使用。
+- **SAF**（无需 Root、无需装任何软件）：在「特权与 SAF」页面点「授权 Android/data」，用系统选择器亲手选中该目录。授权由系统持久保存，重启 App 依然有效。
+- **Shizuku**（免 Root，但需安装一次）：用 ADB 调试身份运行命令，速度接近普通权限。
+- **Root**：设备已 Root 时自动检测并优先使用。
 
 授权后无需重装或重启，回到首页会自动重新检测。
 
-### 实现方式
+### SAF 通道的实现
+
+```text
+AccessScreen          →  ACTION_OPEN_DOCUMENT_TREE（EXTRA_INITIAL_URI 定位到 Android/data）
+                      →  takePersistableUriPermission（重启后仍有效）
+AccessManager         →  SafGrantStore 读取系统里已持久化的 tree uri
+StorageScanner.scan() →  SafLister.list()  →  ContentResolver.query（每个目录一次）
+```
+
+SAF 只能拿到 DocumentsProvider 暴露的元数据（名字 / MIME / 大小 / 修改时间），拿不到 inode 与 block 占用，目录大小靠子项汇总。每个目录都要单独跨进程查询，所以比 File API 慢一个量级——这是它的固有代价，换来的是完全不需要特权。
+
+`document id ↔ 真实路径` 的映射由 `SafGrantStoreTest` 覆盖（13 项），因为这套格式依赖 ExternalStorageProvider 的约定，没有编译期保证。
+
+### 特权通道的实现
 
 特权通道不是「每读一个文件就起一次进程」，而是在整个扫描期间复用一个持久化的 shell 会话：
 
@@ -187,6 +210,12 @@ StorageScanner.scan()  →  ShellLister.list()  →  ls -lA（按批提交，一
 这样十万级文件的扫描不会被进程创建开销拖垮；`ls` 的输出由 `LsParser` 解析并做了单元测试覆盖（不同 ROM 的 `ls` 日期格式不一致）。
 
 对于无法访问的目录，不会将其错误地统计为 `0 B`，而是标记为无法访问，并在扫描结果中单独计数。
+
+### 已知限制
+
+- Android 11 起，部分系统版本的 DocumentsUI 会**隐藏** `Android/data`，导致在 SAF 选择器里根本点不到这个目录。这是系统行为，无法绕过；遇到时改用 Shizuku 或 Root。
+- SAF 通道不支持按 inode 去重，同一数据通过不同挂载点出现时可能重复统计。
+- SAF 授权在 App 卸载后失效。
 
 ## ⚡ Performance
 

@@ -97,16 +97,17 @@ jobs:
             版本号 `${{ steps.version.outputs.name }}`（versionCode ${{ steps.version.outputs.code }}）· APK ${{ steps.version.outputs.size }}
 
             ### 本次更新
-            - 新增 Root / Shizuku 特权访问通道，可扫描 `Android/data`、`Android/obb` 与 `/data`
-            - 自动探测并优先使用最高可用权限，启动时显示当前访问级别与能力清单
-            - 支持切换扫描范围：内部存储 / SD 卡 / 应用数据 `/data` / 整个系统 `/`
-            - 扫描器改为分层批量列举，支持虚拟文件系统剪枝与重复挂载视图去重
-            - 特权路径下的文件同样支持打开、分享、删除
+            - 新增 SAF 通道：用系统文件选择器授权目录，无需 Root、无需安装任何软件即可扫描 `Android/data`
+            - 新增「特权与 SAF」页面，集中管理 SAF 授权、Shizuku 与 Root 三条通道
+            - SAF 授权经 `takePersistableUriPermission` 持久化，重启 App 依然有效
+            - SAF 授权目录支持扫描、浏览、Treemap、打开、分享、删除
+            - 原有 Root / Shizuku 通道保留，三条通道可共存
 
             ### 安装说明
             APK 使用 debug 签名（个人工具，便于直接安装）。覆盖安装即可保留数据。
 
-            > 读取 `Android/data` 需要 Shizuku 或 Root。Android 11+ 起该系统目录对普通应用屏蔽，
-            > 这是系统行为，`MANAGE_EXTERNAL_STORAGE` 也无法覆盖。详见 README 的 Storage Permission 一节。
+            > 读取 `Android/data` 有三种方式：SAF（无需特权）、Shizuku（免 Root，需安装一次）、Root。
+            > 部分系统版本的 DocumentsUI 会隐藏 `Android/data`，此时请改用 Shizuku 或 Root。
+            > 详见 README 的 Storage Permission 一节。
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

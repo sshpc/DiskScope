@@ -13,8 +13,8 @@ android {
         minSdk = 26
         targetSdk = 36
         // 版本号在发布 tag 时递增：versionCode 必须严格单调递增，否则无法覆盖安装
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 3
+        versionName = "1.2.0"
     }
 
     buildTypes {

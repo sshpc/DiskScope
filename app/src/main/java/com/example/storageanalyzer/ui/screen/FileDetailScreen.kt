@@ -63,8 +63,9 @@ fun FileDetailScreen(
     var showDeleteConfirm by remember { mutableStateOf(false) }
 
     // 打开/分享特权路径需要先把文件复制到应用缓存
-    val level = viewModel.accessLevel.value
     val lister = viewModel.accessManager.lister()
+    // SAF 授权的目录本进程也读不到，必须走 ContentResolver 复制
+    val safTree = node?.let { viewModel.safTreeFor(it.path) }
     val cachesLocally = node != null && !node.isDirectory &&
         FileUtils.isLocallyReadable(node.path)
 
@@ -150,7 +151,7 @@ fun FileDetailScreen(
                     ) {
                         Button(
                             onClick = {
-                                val ok = FileUtils.openFile(context, node, level, lister)
+                                val ok = FileUtils.openFile(context, node, lister, safTree)
                                 if (!ok) {
                                     Toast.makeText(
                                         context,
@@ -171,7 +172,7 @@ fun FileDetailScreen(
                         }
                         OutlinedButton(
                             onClick = {
-                                if (!FileUtils.shareFile(context, node, level, lister)) {
+                                if (!FileUtils.shareFile(context, node, lister, safTree)) {
                                     Toast.makeText(
                                         context,
                                         "无法读取该文件，请确认已授予 Root 或 Shizuku 权限。",

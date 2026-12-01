@@ -56,6 +56,7 @@ class StorageRepository(
             shizukuInstalled = false,
             shizukuGranted = false,
             directAvailable = false,
+            safTreeCount = 0,
         )
     )
     val accessSnapshot: StateFlow<com.example.storageanalyzer.access.AccessManager.Snapshot> =
@@ -110,15 +111,19 @@ class StorageRepository(
     }
 
     fun startScan(volume: Volume) {
-        val level = accessManager.current
-        val lister = accessManager.listerFor(volume.requiredLevel)
+        // SAF 卷用 SAF 通道；它的 level 与特权等级无关，单独处理
+        val level = if (volume.safTree != null) AccessLevel.SAF else accessManager.current
+        val lister = accessManager.listerFor(volume)
         if (lister == null) {
             // 特权会话可能已被系统回收：明确报错而不是静默什么都不做
             scanManager.failWith(
-                if (volume.requiredLevel.isPrivileged) {
-                    "特权通道不可用：请确认 Root 或 Shizuku 仍在运行，并重新授权。"
-                } else {
-                    "没有可用的存储读取权限。"
+                when {
+                    volume.safTree != null ->
+                        "SAF 授权已失效，请重新在「特权与 SAF」页面授权该目录。"
+                    volume.requiredLevel.isPrivileged ->
+                        "特权通道不可用：请确认 Root 或 Shizuku 仍在运行，并重新授权。"
+                    else ->
+                        "没有可用的存储读取权限。"
                 }
             )
             return
@@ -135,6 +140,31 @@ class StorageRepository(
             },
         )
     }
+
+    // ---- SAF 授权 ----
+
+    /** 当前已授权的 SAF 目录树 */
+    val safTrees: List<com.example.storageanalyzer.access.SafTree>
+        get() = accessManager.safTrees
+
+    /** 保存用户刚授权（或拒绝）的目录树 */
+    fun onSafTreePicked(uri: android.net.Uri?): Boolean {
+        if (uri == null) return false
+        val tree = accessManager.persistSafTree(uri) ?: return false
+        scope.launch { refreshAccess() }
+        return tree.rootPath.isNotEmpty()
+    }
+
+    fun releaseSafTree(tree: com.example.storageanalyzer.access.SafTree) {
+        accessManager.releaseSafTree(tree)
+        scope.launch { refreshAccess() }
+    }
+
+    /** 该路径能否通过 SAF 访问（用于文件操作判断） */
+    fun safTreeFor(path: String): com.example.storageanalyzer.access.SafTree? =
+        accessManager.safTrees
+            .filter { path == it.rootPath || path.startsWith(it.rootPath.trimEnd('/') + "/") }
+            .maxByOrNull { it.rootPath.length }
 
     /**
      * 扫描根为 / 时的剪枝规则。
@@ -256,7 +286,8 @@ class StorageRepository(
 
     /**
      * 删除节点（磁盘 + 目录树同步扣减统计），在 IO 线程执行。
-     * 特权路径（/data、Android/data）下用 shell 的 rm -rf，普通路径用 File API。
+     * 特权路径（/data、Android/data）下用 shell 的 rm -rf，普通路径用 File API，
+     * SAF 授权目录用 DocumentsContract。
      */
     suspend fun deleteNode(node: FileNode): Boolean = withContext(Dispatchers.IO) {
         val ok = FileUtils.deleteOnDisk(
@@ -265,6 +296,7 @@ class StorageRepository(
             node.isDirectory,
             accessManager.current,
             accessManager.lister(),
+            safTreeFor(node.path),
         )
         if (ok) {
             withContext(Dispatchers.Default) {

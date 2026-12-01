@@ -18,15 +18,20 @@ data class Volume(
     val totalBytes: Long,
     val availableBytes: Long,
     val kind: VolumeKind,
-    /** 扫描该卷所需的访问级别 */
+    /** 扫描该卷应使用的通道 */
     val requiredLevel: AccessLevel,
     /** 当前是否可扫描（权限不足或不存在时为 false） */
     val available: Boolean,
     /** 无法扫描的原因 */
     val unavailableReason: String? = null,
+    /** SAF 卷对应的授权树；非 SAF 卷为 null */
+    val safTree: SafTree? = null,
 ) {
     val usedBytes: Long get() = (totalBytes - availableBytes).coerceAtLeast(0L)
     val usedRatio: Float get() = if (totalBytes > 0) usedBytes.toFloat() / totalBytes else 0f
+
+    /** 是否是 SAF 授权出来的卷 */
+    val isSaf: Boolean get() = requiredLevel == AccessLevel.SAF
 }
 
 enum class VolumeKind {
@@ -41,17 +46,23 @@ enum class VolumeKind {
 
     /** 整个文件系统 / */
     SYSTEM,
+
+    /** 通过 SAF 授权的目录（如 Android/data） */
+    SAF_DIR,
 }
 
 /**
  * 统一管理「当前能用什么权限扫描什么范围」。
  *
- * 探测顺序：Root → Shizuku → 普通权限。
+ * 通道探测：Root → Shizuku → 普通权限，三者取最高可用作为 [current]。
+ * SAF 是**独立通道**，不参与这个排序——它由用户逐目录授权，
+ * 因此单独记录在 [safTrees] 里，并按卷分别调度。
+ *
  * Root 和 Shizuku 都要起子进程验证（`id`），避免「su 存在但不会响应」导致扫描卡住。
  */
 class AccessManager(private val context: Context) {
 
-    /** 当前探测到的最高访问级别 */
+    /** 当前探测到的最高特权级别（不含 SAF） */
     @Volatile
     var current: AccessLevel = AccessLevel.NONE
         private set
@@ -73,6 +84,13 @@ class AccessManager(private val context: Context) {
     var directAvailable: Boolean = false
         private set
 
+    /** 已授权的 SAF 目录树（系统持久化，跨重启有效） */
+    @Volatile
+    var safTrees: List<SafTree> = emptyList()
+        private set
+
+    private val safStore = SafGrantStore(context)
+
     /** 上次尝试拉起 root shell 的时刻，用于冷却，避免每次回前台都弹 su 授权框 */
     @Volatile
     private var lastRootProbeAt: Long = 0L
@@ -88,6 +106,7 @@ class AccessManager(private val context: Context) {
         val shizukuInstalled: Boolean,
         val shizukuGranted: Boolean,
         val directAvailable: Boolean,
+        val safTreeCount: Int,
     )
 
     fun snapshot(): Snapshot = Snapshot(
@@ -96,6 +115,7 @@ class AccessManager(private val context: Context) {
         shizukuInstalled = shizukuAvailable,
         shizukuGranted = shizukuGranted,
         directAvailable = directAvailable,
+        safTreeCount = safTrees.size,
     )
 
     /**
@@ -111,6 +131,8 @@ class AccessManager(private val context: Context) {
         directAvailable = PermissionUtils.hasStoragePermission(context)
         shizukuAvailable = ShizukuSupport.isAvailable()
         shizukuGranted = ShizukuSupport.hasPermission()
+        // SAF 授权由系统持久化，每次探测都重新读一遍（用户可能刚授权或撤销）
+        safTrees = safStore.grantedTrees()
 
         // 已有存活会话且身份没变 → 复用，只刷新卷列表
         if (existing is ShellLister) {
@@ -190,25 +212,50 @@ class AccessManager(private val context: Context) {
     /**
      * 为某个卷选择列举通道。
      *
-     * 关键：**只要特权通道可用就用它**。
-     * 特权会话（Root / Shizuku）能读的范围是普通权限的超集——
-     * 尤其 `/storage/emulated/0/Android/data`，普通权限即使有 MANAGE_EXTERNAL_STORAGE 也读不到。
-     * 如果这里对「内部存储」仍返回 DirectLister，用户装了 Shizuku 也照样看不到 Android/data，
-     * 那这次改造就白做了。
+     * 规则：
+     * - SAF 卷 → 用 [SafLister]，走它自己的授权树（与 shell 无关）
+     * - 有存活的特权会话 → 用 shell，它是普通权限的超集，
+     *   能顺带读到 `/storage/emulated/0/Android/data`
+     * - 否则 → 普通 [DirectLister]
      *
      * 代价：shell 通道比 File API 慢一些（文本解析 + 管道），
      * 但换来的是「完整」——这正是本工具存在的意义。
      */
-    fun listerFor(requiredLevel: AccessLevel): Lister? {
+    fun listerFor(volume: Volume): Lister? {
+        volume.safTree?.let { tree ->
+            return SafLister(context, tree)
+        }
         val privileged = lister()
         if (privileged != null && current.isPrivileged) return privileged
-        return when {
-            requiredLevel == AccessLevel.DIRECT -> DirectLister()
+        return when (volume.requiredLevel) {
+            AccessLevel.DIRECT -> DirectLister()
             else -> privileged
         }
     }
 
-    fun canScan(requiredLevel: AccessLevel): Boolean = current.atLeast(requiredLevel)
+    /** 该卷当前能否扫描 */
+    fun canScan(volume: Volume): Boolean = when {
+        volume.safTree != null -> true
+        volume.requiredLevel == AccessLevel.DIRECT -> directAvailable
+        else -> current.isPrivileged
+    }
+
+    /** 授权一个新的 SAF 目录树，并立刻刷新列表 */
+    fun persistSafTree(uri: android.net.Uri): SafTree? {
+        val tree = safStore.persist(uri) ?: return null
+        safTrees = safStore.grantedTrees()
+        return tree
+    }
+
+    /** 撤销一个 SAF 授权 */
+    fun releaseSafTree(tree: SafTree) {
+        safStore.release(tree)
+        safTrees = safStore.grantedTrees()
+    }
+
+    fun refreshSafTrees() {
+        safTrees = safStore.grantedTrees()
+    }
 
     /** 关闭当前会话（Activity 销毁或重新探测前调用，避免残留 shell 进程） */
     fun closeActive() {
@@ -230,6 +277,7 @@ class AccessManager(private val context: Context) {
      *
      * 共享存储总是列出（权限不足时标记 available=false，UI 展示为「需要授权」）；
      * /data 与 / 仅在特权可用时列出，避免普通权限用户点进去看到空结果。
+     * 用户通过 SAF 授权过的目录树，各自成为一个独立卷。
      */
     suspend fun listVolumes(): List<Volume> = withContext(Dispatchers.IO) {
         val out = mutableListOf<Volume>()
@@ -237,6 +285,9 @@ class AccessManager(private val context: Context) {
         // 1. 共享存储（内部）
         val shared = Environment.getExternalStorageDirectory()
         val sharedStat = statFs(shared.absolutePath)
+        val sharedAvailable = PermissionUtils.hasStoragePermission(context) ||
+            canReadPath(shared.absolutePath) ||
+            current.isPrivileged
         out.add(
             Volume(
                 label = "内部存储",
@@ -244,9 +295,8 @@ class AccessManager(private val context: Context) {
                 totalBytes = sharedStat?.first ?: 0L,
                 availableBytes = sharedStat?.second ?: 0L,
                 kind = VolumeKind.SHARED,
-                requiredLevel = AccessLevel.DIRECT,
-                available = PermissionUtils.hasStoragePermission(context) ||
-                    canReadPath(shared.absolutePath),
+                requiredLevel = if (current.isPrivileged) current else AccessLevel.DIRECT,
+                available = sharedAvailable,
                 unavailableReason = "需要存储访问权限",
             )
         )
@@ -261,7 +311,7 @@ class AccessManager(private val context: Context) {
                     totalBytes = stat.first,
                     availableBytes = stat.second,
                     kind = VolumeKind.REMOVABLE,
-                    requiredLevel = AccessLevel.DIRECT,
+                    requiredLevel = if (current.isPrivileged) current else AccessLevel.DIRECT,
                     available = true,
                 )
             )
@@ -302,6 +352,35 @@ class AccessManager(private val context: Context) {
                     kind = VolumeKind.SYSTEM,
                     requiredLevel = AccessLevel.ROOT,
                     available = true,
+                )
+            )
+        }
+
+        // 5. 用户通过 SAF 授权的目录树
+        //
+        // 同一份数据可能既被特权通道覆盖、又有 SAF 授权。
+        // 这里仍然独立列出：SAF 卷的意义是「不依赖任何特权」，
+        // 用户可能只想在无 Root 环境下单独扫某几个应用的数据。
+        for (tree in safTrees) {
+            // 已经被前面的特权卷完整覆盖时，仍然展示（用户可以对比两条通道的结果），
+            // 但标注出来，避免误以为是两份不同的数据。
+            val coveredByPrivileged = current.isPrivileged &&
+                tree.rootPath.startsWith(shared.absolutePath)
+            out.add(
+                Volume(
+                    label = tree.label,
+                    rootPath = tree.rootPath,
+                    totalBytes = 0L,
+                    availableBytes = 0L,
+                    kind = VolumeKind.SAF_DIR,
+                    requiredLevel = AccessLevel.SAF,
+                    available = true,
+                    unavailableReason = if (coveredByPrivileged) {
+                        "该目录也被特权通道覆盖；SAF 卷用于无特权时的访问"
+                    } else {
+                        null
+                    },
+                    safTree = tree,
                 )
             )
         }

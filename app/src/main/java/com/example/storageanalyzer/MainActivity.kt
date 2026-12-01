@@ -28,6 +28,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.example.storageanalyzer.ui.screen.AccessScreen
 import com.example.storageanalyzer.ui.screen.BrowserScreen
 import com.example.storageanalyzer.ui.screen.FileDetailScreen
 import com.example.storageanalyzer.ui.screen.HomeScreen
@@ -125,6 +126,7 @@ private fun StorageAnalyzerApp(viewModel: HomeViewModel) {
                         navController.navigateToDetail(path)
                     },
                     onOpenSettings = { navController.navigate("settings") },
+                    onOpenAccess = { navController.navigate("access") },
                 )
             }
 
@@ -162,6 +164,10 @@ private fun StorageAnalyzerApp(viewModel: HomeViewModel) {
 
             composable("settings") {
                 SettingsScreen(navController = navController, viewModel = viewModel)
+            }
+
+            composable("access") {
+                AccessScreen(navController = navController, viewModel = viewModel)
             }
 
             composable("detail/{path}") { entry ->

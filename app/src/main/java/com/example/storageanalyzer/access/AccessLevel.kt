@@ -1,12 +1,18 @@
 package com.example.storageanalyzer.access
 
 /**
- * 文件系统访问级别，按能力从弱到强排列。
+ * 文件系统访问通道。
  *
- * - [NONE]   未获得任何存储权限
- * - [DIRECT] 普通应用权限（MANAGE_EXTERNAL_STORAGE / READ_EXTERNAL_STORAGE）
- * - [SHIZUKU] 通过 Shizuku（ADB 授权的 shell 身份）执行命令，免 Root 即可读 Android/data、Android/obb
- * - [ROOT]   拥有 uid=0，可读整个 /data 与 / 分区
+ * 这些通道**不是**一条严格的强弱阶梯，而是几条能力各异的路径：
+ *
+ * - [DIRECT]  普通应用权限。最快，但读不到 Android/data。
+ * - [SAF]     用户手动授权目录树。合规、无需任何特权，**能进 Android/data**（若系统允许选中），
+ *             代价是每个目录一次跨进程查询，慢一个量级。
+ * - [SHIZUKU] 借 ADB 身份起 shell。能读 Android/data、Android/obb，速度接近 DIRECT。
+ * - [ROOT]    uid=0。能读整个 /data 与系统分区。
+ *
+ * [rank] 只用来给 UI 排优先级和做「是否具备某能力」的判断，不代表包含关系：
+ * SAF 与 SHIZUKU 都能读 Android/data，但互相不能替代。
  */
 enum class AccessLevel(
     val rank: Int,
@@ -26,14 +32,20 @@ enum class AccessLevel(
         shortLabel = "普通",
         description = "可扫描共享存储（/storage/emulated/0）中系统允许访问的文件。",
     ),
-    SHIZUKU(
+    SAF(
         rank = 2,
+        label = "SAF 授权",
+        shortLabel = "SAF",
+        description = "通过系统文件选择器授权目录，无需 Root 或安装其他软件；可访问 Android/data。",
+    ),
+    SHIZUKU(
+        rank = 3,
         label = "Shizuku",
         shortLabel = "Shizuku",
         description = "以 shell 身份运行，可扫描 Android/data、Android/obb 等受限目录。",
     ),
     ROOT(
-        rank = 3,
+        rank = 4,
         label = "Root",
         shortLabel = "Root",
         description = "拥有超级用户权限，可扫描整个磁盘，包括 /data 与系统分区。",
@@ -48,6 +60,10 @@ enum class AccessLevel(
 
     /** 该级别能否读取 Android/data 这类被系统屏蔽的目录 */
     val canReadRestrictedDirs: Boolean
+        get() = this == SAF || isPrivileged
+
+    /** 该级别是否靠 shell 命令实现（影响会话生命周期管理） */
+    val usesShell: Boolean
         get() = isPrivileged
 }
 

@@ -105,17 +105,20 @@ object FileUtils {
     }
 
     /**
-     * 把特权文件复制到应用缓存目录，返回本地可分享的 File。
+     * 把本进程读不到的文件复制到应用缓存，返回本地可分享的 File。
      * 普通可读文件直接返回原 File。
      *
+     * 两条复制通道：
+     * - SAF 授权覆盖该路径 → 走 ContentResolver 流式拷贝（无需任何特权）
+     * - 否则 → 交给特权 shell `cat`
+     *
      * 注意：**不要**用 chmod 改源文件权限——那是在改用户的数据。
-     * 直接 `cat` 即可，特权 shell 本身有读权限。
      */
     fun localCopyForShare(
         context: Context,
         node: FileNode,
-        level: AccessLevel,
         lister: Lister?,
+        safTree: com.example.storageanalyzer.access.SafTree? = null,
     ): File? {
         val src = File(node.path)
         if (isLocallyReadable(node.path)) return src
@@ -123,12 +126,16 @@ object FileUtils {
         // 大文件复制到缓存会占用双倍空间且极慢，直接拒绝并让 UI 提示
         if (node.size > MAX_SHARE_COPY_BYTES) return null
 
-        val shell = (lister as? ShellLister)?.sessionOrNull() ?: return null
         val cacheDir = File(context.cacheDir, "shared").apply { mkdirs() }
         // 用文件名 + 大小做缓存键，避免同名覆盖
         val target = File(cacheDir, "${node.size}_${node.name}")
         if (target.exists() && target.length() == node.size) return target
 
+        if (safTree != null) {
+            copyViaSaf(context, node.path, safTree, target)?.let { if (it) return target }
+        }
+
+        val shell = (lister as? ShellLister)?.sessionOrNull() ?: return null
         val quotedSrc = ShellSession.quote(node.path)
         val quotedDst = ShellSession.quote(target.absolutePath)
         val script = buildString {
@@ -148,13 +155,45 @@ object FileUtils {
         return if (out.contains("__COPY_OK__")) target else null
     }
 
+    /** 通过 SAF 复制；返回 null 表示该路径不在授权树内 */
+    private fun copyViaSaf(
+        context: Context,
+        path: String,
+        tree: com.example.storageanalyzer.access.SafTree,
+        target: File,
+    ): Boolean? {
+        val root = tree.rootPath.trimEnd('/')
+        if (path != root && !path.startsWith("$root/")) return null
+        return try {
+            val relative = path.substring(root.length + 1)
+            val documentId = if (tree.documentId.endsWith(":")) {
+                tree.documentId + relative
+            } else {
+                "${tree.documentId}/$relative"
+            }
+            val uri = android.provider.DocumentsContract.buildDocumentUriUsingTree(tree.uri, documentId)
+            val input = context.contentResolver.openInputStream(uri) ?: return false
+            input.use { ins ->
+                target.outputStream().use { outs -> ins.copyTo(outs) }
+            }
+            target.exists() && target.length() > 0
+        } catch (t: Throwable) {
+            false
+        }
+    }
+
     /** 需要复制到缓存才能打开/分享时，超过此大小就拒绝（避免撑爆缓存） */
     const val MAX_SHARE_COPY_BYTES: Long = 256L * 1024 * 1024
 
     /** 用系统应用打开文件。返回 false 表示没有可用应用或无法读取。 */
-    fun openFile(context: Context, node: FileNode, level: AccessLevel, lister: Lister?): Boolean {
+    fun openFile(
+        context: Context,
+        node: FileNode,
+        lister: Lister?,
+        safTree: com.example.storageanalyzer.access.SafTree? = null,
+    ): Boolean {
         if (node.isDirectory) return false
-        val local = localCopyForShare(context, node, level, lister) ?: return false
+        val local = localCopyForShare(context, node, lister, safTree) ?: return false
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(contentUri(context, local), mimeType(node.name))
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -168,9 +207,14 @@ object FileUtils {
     }
 
     /** 通过系统分享面板分享文件 */
-    fun shareFile(context: Context, node: FileNode, level: AccessLevel, lister: Lister?): Boolean {
+    fun shareFile(
+        context: Context,
+        node: FileNode,
+        lister: Lister?,
+        safTree: com.example.storageanalyzer.access.SafTree? = null,
+    ): Boolean {
         if (node.isDirectory) return false
-        val local = localCopyForShare(context, node, level, lister) ?: return false
+        val local = localCopyForShare(context, node, lister, safTree) ?: return false
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = mimeType(node.name)
             putExtra(Intent.EXTRA_STREAM, contentUri(context, local))
@@ -189,8 +233,10 @@ object FileUtils {
     /**
      * 删除文件或目录。
      *
-     * - 普通权限能直接访问的路径：走 `File.deleteRecursively()`
-     * - 特权路径（/data、Android/data）：本进程无权限，交给特权 shell `rm -rf`
+     * 三条通道按可用性依次尝试：
+     * 1. 本进程能直接写的路径 → `File.deleteRecursively()`
+     * 2. SAF 授权覆盖的路径 → `DocumentsContract.deleteDocument()`
+     * 3. 特权 shell → `rm -rf` 并回读校验
      */
     fun deleteOnDisk(
         context: Context,
@@ -198,6 +244,7 @@ object FileUtils {
         isDirectory: Boolean,
         level: AccessLevel,
         lister: Lister?,
+        safTree: com.example.storageanalyzer.access.SafTree? = null,
     ): Boolean {
         val file = File(path)
         val directlyAccessible = try {
@@ -209,7 +256,12 @@ object FileUtils {
         if (directlyAccessible) {
             val ok = if (isDirectory) file.deleteRecursively() else file.delete()
             if (ok) return true
-            // 普通删除失败时，如果有特权通道再试一次
+            // 普通删除失败时，继续尝试 SAF / 特权通道
+        }
+
+        // SAF：需要该路径落在授权树内
+        if (safTree != null) {
+            deleteViaSaf(context, path, safTree)?.let { if (it) return true }
         }
 
         val shell = (lister as? ShellLister)?.sessionOrNull() ?: return false
@@ -217,5 +269,29 @@ object FileUtils {
         val out = shell.exec("rm -rf $quoted 2>&1; if [ -e $quoted ]; then echo __RM_FAIL__; else echo __RM_OK__; fi")
             ?: return false
         return out.contains("__RM_OK__") && !out.contains("__RM_FAIL__")
+    }
+
+    /** 通过 SAF 删除；返回 null 表示该路径不在授权树内、无法走这条通道 */
+    private fun deleteViaSaf(
+        context: Context,
+        path: String,
+        tree: com.example.storageanalyzer.access.SafTree,
+    ): Boolean? {
+        val root = tree.rootPath.trimEnd('/')
+        if (path != root && !path.startsWith("$root/")) return null
+        return try {
+            val relative = if (path == root) "" else path.substring(root.length + 1)
+            val documentId = if (relative.isEmpty()) {
+                tree.documentId
+            } else if (tree.documentId.endsWith(":")) {
+                tree.documentId + relative
+            } else {
+                "${tree.documentId}/$relative"
+            }
+            val uri = android.provider.DocumentsContract.buildDocumentUriUsingTree(tree.uri, documentId)
+            android.provider.DocumentsContract.deleteDocument(context.contentResolver, uri)
+        } catch (t: Throwable) {
+            false
+        }
     }
 }

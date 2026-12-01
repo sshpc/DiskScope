@@ -57,6 +57,7 @@ fun HomeScreen(
     onBrowseDir: (String) -> Unit,
     onOpenFileDetail: (String) -> Unit,
     onOpenSettings: () -> Unit = {},
+    onOpenAccess: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scanState by viewModel.scanState.collectAsStateWithLifecycle()
@@ -66,7 +67,6 @@ fun HomeScreen(
     val treeVersion by viewModel.treeVersion.collectAsStateWithLifecycle()
 
     var selectedRoot by remember { mutableStateOf<String?>(null) }
-    var showShizukuHelp by remember { mutableStateOf(false) }
 
     // 从系统设置页 / Shizuku 授权页返回时重新探测权限
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -129,6 +129,7 @@ fun HomeScreen(
                     rootAvailable = snapshot.rootAvailable,
                     shizukuInstalled = snapshot.shizukuInstalled,
                     shizukuGranted = snapshot.shizukuGranted,
+                    safTreeCount = snapshot.safTreeCount,
                     onRequestStorage = {
                         if (PermissionUtils.needsRuntimePermission()) {
                             permissionLauncher.launch(PermissionUtils.runtimePermission())
@@ -137,7 +138,7 @@ fun HomeScreen(
                         }
                     },
                     onRequestShizuku = { viewModel.requestShizukuPermission() },
-                    onOpenShizukuHelp = { showShizukuHelp = true },
+                    onOpenShizukuHelp = { onOpenAccess() },
                 )
 
                 Spacer(Modifier.height(12.dp))
@@ -171,7 +172,12 @@ fun HomeScreen(
                     )
                     Spacer(Modifier.height(12.dp))
 
-                    StorageOverview(volume = selected)
+                    // SAF 卷拿不到 StatFs 容量，显示说明卡而不是空的容量环
+                    if (selected.kind == com.example.storageanalyzer.access.VolumeKind.SAF_DIR) {
+                        SafVolumeCard(volume = selected)
+                    } else {
+                        StorageOverview(volume = selected)
+                    }
                     Spacer(Modifier.height(12.dp))
 
                     if (!selected.available) {
@@ -226,13 +232,9 @@ fun HomeScreen(
             }
         }
     }
-
-    if (showShizukuHelp) {
-        ShizukuHelpDialog(onDismiss = { showShizukuHelp = false })
-    }
 }
 
-/** 存储卷切换（内部存储 / SD 卡 / 应用数据 / 整个系统） */
+/** 存储卷切换（内部存储 / SD 卡 / 应用数据 / 整个系统 / SAF 授权目录） */
 @Composable
 private fun VolumeChips(
     volumes: List<Volume>,
@@ -253,6 +255,42 @@ private fun VolumeChips(
                 colors = FilterChipDefaults.filterChipColors(
                     disabledLabelColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
                 ),
+            )
+        }
+    }
+}
+
+/**
+ * SAF 卷的说明卡。
+ *
+ * SAF 目录拿不到 StatFs 容量（它只是一棵授权出来的子树），
+ * 所以这里不画容量环，改为说明这条通道的性质和扫描代价。
+ */
+@Composable
+private fun SafVolumeCard(volume: Volume) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.35f),
+        ),
+    ) {
+        Column(Modifier.padding(20.dp)) {
+            Text(
+                text = volume.label,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = volume.rootPath,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = "该目录由你通过系统文件选择器授权，不需要 Root 或其他软件。" +
+                    "扫描走 SAF 接口，每个目录都要单独查询，速度比普通权限慢，请耐心等待。",
+                style = MaterialTheme.typography.bodySmall,
             )
         }
     }

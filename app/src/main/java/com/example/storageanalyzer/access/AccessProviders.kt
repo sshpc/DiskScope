@@ -336,14 +336,3 @@ object ScanPrune {
         false
     }
 }
-
-/** 扫描可访问性的统一入口：为某个访问级别创建合适的 Lister */
-object AccessFactory {
-
-    fun createLister(level: AccessLevel, context: Context?): Lister? = when (level) {
-        AccessLevel.DIRECT -> DirectLister()
-        AccessLevel.SHIZUKU -> ShizukuSupport.newShellSession()?.let { ShellLister(it) }
-        AccessLevel.ROOT -> RootSupport.newShellSession()?.let { ShellLister(it) }
-        AccessLevel.NONE -> null
-    }
-}

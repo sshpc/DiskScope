@@ -5,6 +5,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.storageanalyzer.access.AccessLevel
 import com.example.storageanalyzer.access.AccessManager
+import com.example.storageanalyzer.access.SafTree
 import com.example.storageanalyzer.access.Volume
 import com.example.storageanalyzer.data.FileNode
 import com.example.storageanalyzer.data.ScanResult
@@ -37,6 +38,9 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
 
     val accessManager get() = repository.accessManager
 
+    /** 已授权的 SAF 目录树 */
+    val safTrees: List<SafTree> get() = repository.safTrees
+
     /** 是否拥有任何可用权限 */
     val hasAnyAccess: Boolean get() = accessLevel.value != AccessLevel.NONE
 
@@ -44,7 +48,7 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { repository.refreshAccess() }
     }
 
-    /** 从系统设置页 / Shizuku 授权页返回时调用 */
+    /** 从系统设置页 / Shizuku 授权页 / SAF 选择器返回时调用 */
     fun onResumeRefresh() {
         viewModelScope.launch {
             repository.refreshAccess()
@@ -53,11 +57,23 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
 
     fun requestShizukuPermission() = repository.requestShizukuPermission()
 
-    fun startScan(volume: Volume) = repository.startScan(volume)
+    // ---- SAF ----
 
-    fun startScanFirstVolume() {
-        volumes.value.firstOrNull { it.available }?.let { repository.startScan(it) }
+    /** 用户在系统文件选择器里授权了某个目录（取消时 uri 为 null） */
+    fun onSafTreePicked(uri: android.net.Uri?, onResult: (Boolean) -> Unit = {}) {
+        viewModelScope.launch {
+            val ok = repository.onSafTreePicked(uri)
+            onResult(ok)
+        }
     }
+
+    fun releaseSafTree(tree: SafTree) = repository.releaseSafTree(tree)
+
+    fun safTreeFor(path: String): SafTree? = repository.safTreeFor(path)
+
+    // ---- 扫描 ----
+
+    fun startScan(volume: Volume) = repository.startScan(volume)
 
     fun cancelScan() = repository.cancelScan()
 
