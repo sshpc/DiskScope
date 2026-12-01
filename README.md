@@ -29,6 +29,13 @@ DiskScope 是一个基于 **Kotlin + Jetpack Compose** 开发的 Android 存储�
   - Root 可扫描整个磁盘（`/data`、系统分区）
   - 特权目录同样支持浏览、排序、Treemap、打开、分享、删除
   - 无法访问的目录单独计数，不混入 `0 B`
+- 📱 **应用占用（免 Root 查看 `Android/data`）**
+
+  - 基于系统 `StorageStatsManager` + 「使用情况访问」权限
+  - 按应用列出「应用本体 / 数据 / 缓存」三段占用
+  - 数据部分包含 `Android/data/<包名>` 与内部私有目录
+  - 支持按总占用或数据占用排序、过滤系统应用
+  - Android 11+ 上 SAF 已被系统禁用时的唯一零特权方案（只有聚合值，无文件树）
 - 📁 **目录分析**
 
   - 按目录查看空间占用
@@ -118,6 +125,7 @@ app/
             AccessLevel.kt      通道枚举（NONE/DIRECT/SAF/SHIZUKU/ROOT）
             AccessManager.kt    通道探测、存储卷枚举、会话与 SAF 授权管理
             AccessProviders.kt  Root / Shizuku 通道实现与探测
+            AppStorageStats.kt  应用占用统计（StorageStatsManager，使用情况访问）
             Lister.kt           目录列举接口（屏蔽三种通道的差异）
             DirectLister.kt     普通权限实现（File API）
             SafLister.kt        SAF 实现（ContentResolver 查询）
@@ -143,11 +151,13 @@ app/
 
         ui/
             screen/
+                AppStorageScreen.kt   应用占用列表（使用情况访问）
+                AccessScreen.kt       特权与 SAF 管理
             component/          AccessLevelCard / Treemap / 列表等
 
         util/
             FileUtils.kt        文件操作（含特权路径的复制/删除）
-            PermissionUtils.kt
+            PermissionUtils.kt  存储权限 + 使用情况访问（appop）判断与跳转
             FormatUtils.kt
             SettingsStore.kt
 ```
@@ -155,7 +165,7 @@ app/
 单元测试在 `app/src/test/java/.../access/`：
 
 - `LsParserTest`（15 项）：各 ROM 的 `ls -lA` 输出格式差异
-- `SafGrantStoreTest`（13 项）：SAF document id ↔ 路径映射
+- `SafGrantStoreTest`（16 项）：SAF document id ↔ 路径映射，以及 SAF 在 API 30+ 读不到受限目录的版本判断
 
 ## 🔐 Storage Permission
 
@@ -166,7 +176,8 @@ Android 从 Scoped Storage 开始限制应用对文件系统的访问，因此 D
 | 通道 | 获取方式 | 能扫描的范围 | 速度 |
 | --- | --- | --- | --- |
 | 普通权限 | `MANAGE_EXTERNAL_STORAGE`（Android 11+）或 `READ_EXTERNAL_STORAGE` | 共享存储 `/storage/emulated/0` | 最快 |
-| **SAF** | 用户用系统文件选择器亲手授权目录 | 被授权的目录树（含 `Android/data`） | 慢 |
+| **应用占用统计** | `PACKAGE_USAGE_STATS`（使用情况访问） | 每个应用的聚合占用（含 `Android/data` 部分），**非文件树** | 秒级 |
+| SAF | 用户用系统文件选择器亲手授权目录 | 被授权的目录树。**Android 11+ 无法选中 `Android/data` / `Android/obb`** | 慢 |
 | Shizuku | Shizuku / Sui 以 ADB（shell）身份授权 | `Android/data`、`Android/obb` | 快 |
 | Root | `su` 授权 | 整个磁盘：`/data`、系统分区 | 快 |
 
@@ -176,13 +187,33 @@ Android 从 Scoped Storage 开始限制应用对文件系统的访问，因此 D
 
 Android 11 起，系统在文件 API 层面**屏蔽**了 `Android/data` 与 `Android/obb`——连「所有文件访问权限」（MANAGE_EXTERNAL_STORAGE）也不覆盖它们。这是系统行为，不是本 App 的缺陷。
 
-要读到这部分数据，只有三条路，任选其一即可：
+更彻底的是：**SAF 的目录选择器也走不通**。从 API 30 开始，DocumentsUI 对这两个目录硬编码拦截，`使用此文件夹` 按钮直接置灰，并显示 `Can't use this folder / To protect your privacy, choose another folder`（对应 AOSP 字符串 `directory_blocked_header_title` / `directory_blocked_header_subtitle`）。App 连发起请求的机会都没有，这不是权限被拒。
 
-- **SAF**（无需 Root、无需装任何软件）：在「特权与 SAF」页面点「授权 Android/data」，用系统选择器亲手选中该目录。授权由系统持久保存，重启 App 依然有效。
-- **Shizuku**（免 Root，但需安装一次）：用 ADB 调试身份运行命令，速度接近普通权限。
+所以要读到这部分数据，实际可选的路只有三条：
+
+- **应用占用统计**（无需 Root、无需装任何软件，推荐）：在首页点「查看应用占用」，按提示开启「使用情况访问」。能拿到每个应用的准确占用，数据部分包含 `Android/data/<包名>`。**代价是只有聚合数字，没有文件树。**
+- **Shizuku**（免 Root，但需安装一次）：用 ADB 调试身份运行命令，能拿到完整文件树，速度接近普通权限。
 - **Root**：设备已 Root 时自动检测并优先使用。
 
+SAF 入口在 Android 10 及以下仍然有效，因此代码里保留了这条通道。
+
 授权后无需重装或重启，回到首页会自动重新检测。
+
+### 应用占用统计的实现
+
+```text
+HomeScreen            →  「查看应用占用」入口
+AppStorageScreen      →  PermissionUtils.hasUsageStatsAccess()（AppOps 判断）
+                      →  未授权时引导到 Settings.ACTION_USAGE_ACCESS_SETTINGS
+AppStorageStats.load() →  StorageStatsManager.queryStatsForPackage(UUID_DEFAULT, pkg, user)
+                      →  拆成 appBytes / dataBytes / cacheBytes
+```
+
+关键点：
+
+- 权限判断必须用 `AppOpsManager.checkOpNoThrow(OPSTR_GET_USAGE_STATS)`。manifest 里声明后 `checkSelfPermission` 可能已返回 `GRANTED`，但 appop 仍是 `MODE_DEFAULT`，此时查询会抛 `SecurityException`。
+- 系统没有「一次拿全部应用统计」的公开 API，只能逐包查询。300 个应用约 1–3 秒，因此放在 IO 线程并支持协程取消。
+- 单个包查询失败（`NameNotFoundException` / `SecurityException` / `IOException`）只跳过该包，不能让整次枚举失败。
 
 ### SAF 通道的实现
 
@@ -195,7 +226,9 @@ StorageScanner.scan() →  SafLister.list()  →  ContentResolver.query（每个
 
 SAF 只能拿到 DocumentsProvider 暴露的元数据（名字 / MIME / 大小 / 修改时间），拿不到 inode 与 block 占用，目录大小靠子项汇总。每个目录都要单独跨进程查询，所以比 File API 慢一个量级——这是它的固有代价，换来的是完全不需要特权。
 
-`document id ↔ 真实路径` 的映射由 `SafGrantStoreTest` 覆盖（13 项），因为这套格式依赖 ExternalStorageProvider 的约定，没有编译期保证。
+`document id ↔ 真实路径` 的映射由 `SafGrantStoreTest` 覆盖（16 项），因为这套格式依赖 ExternalStorageProvider 的约定，没有编译期保证。
+
+SAF 权限是沿目录树**向下**的：授权一个目录只能访问它自己和它的子孙，子目录的授权不会反推给父目录。所以不存在「授权 `Android/data` 顺带打通 `Android/obb`」这回事，每个目录都要单独授权。
 
 ### 特权通道的实现
 

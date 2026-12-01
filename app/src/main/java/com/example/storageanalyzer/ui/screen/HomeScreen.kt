@@ -2,6 +2,7 @@ package com.example.storageanalyzer.ui.screen
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -10,9 +11,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Android
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -58,6 +63,7 @@ fun HomeScreen(
     onOpenFileDetail: (String) -> Unit,
     onOpenSettings: () -> Unit = {},
     onOpenAccess: () -> Unit = {},
+    onOpenAppStorage: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scanState by viewModel.scanState.collectAsStateWithLifecycle()
@@ -140,6 +146,12 @@ fun HomeScreen(
                     onRequestShizuku = { viewModel.requestShizukuPermission() },
                     onOpenShizukuHelp = { onOpenAccess() },
                 )
+
+                Spacer(Modifier.height(10.dp))
+
+                // Android/data 被系统封死时的定量替代方案：
+                // 拿不到文件树，但能拿到每个应用的准确占用
+                AppStorageEntry(onClick = onOpenAppStorage)
 
                 Spacer(Modifier.height(12.dp))
 
@@ -230,6 +242,57 @@ fun HomeScreen(
                     )
                 }
             }
+        }
+    }
+}
+
+/**
+ * 「应用占用」入口卡。
+ *
+ * 放在首页而不是藏进设置里：Android 11+ 的用户点开 Android/data 发现是空的，
+ * 第一反应是「这软件没用」。这里直接给出替代路径，避免误解。
+ */
+@Composable
+private fun AppStorageEntry(onClick: () -> Unit) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.35f),
+        ),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            androidx.compose.material3.Icon(
+                imageVector = androidx.compose.material.icons.Icons.Filled.Android,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(22.dp),
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = "查看应用占用（Android/data）",
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                )
+                Text(
+                    text = "系统不再允许直接读取该目录；这里用系统统计接口给出每个应用的准确占用",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            androidx.compose.material3.Icon(
+                imageVector = androidx.compose.material.icons.Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }

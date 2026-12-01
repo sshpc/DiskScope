@@ -23,6 +23,20 @@
         tools:ignore="ScopedStorage" />
 
     <!--
+      使用情况访问（appop 类型，需用户在系统设置里手动开启）。
+
+      这是 Android 11+ 上「不 Root、不装 Shizuku」时唯一能得知
+      Android/data、Android/obb 占用了多少空间的官方途径：
+      MANAGE_EXTERNAL_STORAGE 不覆盖这两个目录，SAF 选择器又会直接
+      禁用「使用此文件夹」按钮。
+
+      拿到的是按应用聚合的字节数，不是文件树。
+    -->
+    <uses-permission
+        android:name="android.permission.PACKAGE_USAGE_STATS"
+        tools:ignore="ProtectedPermissions" />
+
+    <!--
       Shizuku 授权权限：由 Shizuku / Sui 提供，普通安装时不存在也不影响启动
       （只有真正调用 Shizuku API 时才需要）。
     -->

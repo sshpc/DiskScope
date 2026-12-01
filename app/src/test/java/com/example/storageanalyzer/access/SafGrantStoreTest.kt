@@ -101,8 +101,24 @@ class SafGrantStoreTest {
     }
 
     @Test
-    fun `SAF 级别能读受限目录而普通权限不能`() {
-        assertTrue(AccessLevel.SAF.canReadRestrictedDirs)
+    fun `SAF 在 Android 11 及以上读不到受限目录`() {
+        // 关键事实：API 30 起 DocumentsUI 对 Android/data、Android/obb
+        // 硬编码拦截「使用此文件夹」按钮，App 连申请的机会都没有。
+        // 若这里判成 true，UI 会给出错误承诺，用户照着做必然失败。
+        assertFalse(AccessLevel.safCanReadRestricted(30))  // Android 11
+        assertFalse(AccessLevel.safCanReadRestricted(33))  // Android 13
+        assertFalse(AccessLevel.safCanReadRestricted(36))  // Android 16
+    }
+
+    @Test
+    fun `SAF 在 Android 10 及以下能读受限目录`() {
+        assertTrue(AccessLevel.safCanReadRestricted(26))
+        assertTrue(AccessLevel.safCanReadRestricted(28))
+        assertTrue(AccessLevel.safCanReadRestricted(29))
+    }
+
+    @Test
+    fun `特权通道不受版本影响始终能读受限目录`() {
         assertTrue(AccessLevel.SHIZUKU.canReadRestrictedDirs)
         assertTrue(AccessLevel.ROOT.canReadRestrictedDirs)
         assertFalse(AccessLevel.DIRECT.canReadRestrictedDirs)

@@ -17,6 +17,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Android
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FolderOpen
@@ -128,10 +129,41 @@ fun AccessScreen(
 
             Spacer(Modifier.height(16.dp))
 
+            // ---- 应用占用（Android 11+ 上唯一不需要特权的定量方案）----
+            SectionCard(
+                title = "应用占用（推荐，无需 Root / 无需装其他软件）",
+                subtitle = "系统统计接口给出的每个应用准确占用，包含 Android/data 部分。",
+            ) {
+                Text(
+                    text = "Android 11 起，系统在文件层封死了 Android/data 与 Android/obb：" +
+                        "「所有文件访问」权限不覆盖它们，下面的 SAF 授权按钮在多数机型上" +
+                        "也会被系统直接禁用。想在不 Root、不装软件的前提下知道这些目录" +
+                        "占了多少空间，只能用系统的「使用情况访问」统计。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(10.dp))
+                Button(
+                    onClick = { navController.navigate("apps") },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Filled.Android, contentDescription = null)
+                    Spacer(Modifier.width(6.dp))
+                    Text("查看应用占用")
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+
             // ---- SAF ----
             SectionCard(
-                title = "SAF 授权（推荐，无需 Root / 无需装其他软件）",
-                subtitle = "用系统文件选择器亲手授权目录，授权后重启 App 依然有效。",
+                title = "SAF 授权（Android 10 及以下可用）",
+                subtitle = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                    "你的系统版本上，Android/data 与 Android/obb 已被系统禁止选中；" +
+                        "SAF 仍可用于授权共享存储中的其他目录。"
+                } else {
+                    "用系统文件选择器亲手授权目录，授权后重启 App 依然有效。"
+                },
             ) {
                 Text(
                     text = "已授权 ${snapshot.safTreeCount} 个目录",
@@ -166,7 +198,7 @@ fun AccessScreen(
                 TextButton(onClick = { showSafHelp = true }) {
                     Icon(Icons.Filled.Info, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("为什么 Android/data 需要用这种方式授权？")
+                    Text("为什么 Android/data 授权不了？")
                 }
 
                 // 已授权列表
@@ -364,16 +396,18 @@ private fun SectionCard(
 }
 
 /**
- * SAF 原理说明。
+ * 「为什么 Android/data 授权不了」说明。
  *
- * 这里刻意写得保守：不同 Android 版本、不同 ROM 的选择器行为有差异，
- * 不要把「一定能选中 Android/data」写成承诺，否则用户照着做失败会觉得是 App 的问题。
+ * 这段文字是踩坑记录：最初以为 SAF 能读到 Android/data，
+ * 实测发现系统选择器直接禁用「使用此文件夹」，提示「为了保护隐私，请选择其他文件夹」。
+ * 该提示来自 DocumentsUI 的 `directory_blocked_header_subtitle` 字符串，
+ * 是系统硬编码的拦截，任何 App 都绕不过。
  */
 @Composable
 private fun SafExplanationDialog(onDismiss: () -> Unit) {
     androidx.compose.material3.AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("SAF 是怎么读到 Android/data 的") },
+        title = { Text("为什么授权不了 Android/data") },
         text = {
             Column(
                 modifier = Modifier
@@ -381,37 +415,41 @@ private fun SafExplanationDialog(onDismiss: () -> Unit) {
                     .verticalScroll(rememberScrollState()),
             ) {
                 Text(
-                    text = "SAF（Storage Access Framework）是 Android 官方的跨应用文件访问方案：" +
-                        "由你亲手在系统文件选择器里点选目录，App 只拿到这个目录的访问权，" +
-                        "不需要 MANAGE_EXTERNAL_STORAGE 这类敏感权限，也不需要 Root。",
+                    text = "你在系统文件选择器里点「使用此文件夹」时，如果看到" +
+                        "「无法使用此文件夹 / 为了保护隐私，请选择其他文件夹」，" +
+                        "那不是权限被拒，也不是本 App 的问题。",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 Spacer(Modifier.height(12.dp))
-                Text("操作步骤", style = MaterialTheme.typography.titleSmall)
+                Text("系统做了什么", style = MaterialTheme.typography.titleSmall)
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = "1. 点上面的「授权 Android/data」\n" +
-                        "2. 系统选择器会打开，定位到 Android/data\n" +
-                        "3. 点底部的「使用此文件夹」并允许\n\n" +
-                        "如果选择器没有自动定位，可以手动进入 内部存储 → Android → data。",
+                    text = "Android 11 起，系统的文件选择器（DocumentsUI）对 Android/data 与 " +
+                        "Android/obb 做了硬编码拦截：按钮直接置灰，App 连发起请求的机会都没有。\n\n" +
+                        "同一个版本里，「所有文件访问」（MANAGE_EXTERNAL_STORAGE）也明确不覆盖" +
+                        "这两个目录。也就是说，Google 有意让普通应用看不到别的应用的数据。",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 Spacer(Modifier.height(12.dp))
-                Text("几点需要提前知道", style = MaterialTheme.typography.titleSmall)
+                Text("那还有什么办法", style = MaterialTheme.typography.titleSmall)
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = "· Android 11 起，部分系统版本的选择器会隐藏 Android/data，" +
-                        "导致这个目录根本点不到。这是系统限制，不是本 App 的问题。\n" +
-                        "· 各版本对「能否选中 Android 下的子目录」行为不一致，" +
-                        "如果授权失败，可以改为授权整个「内部存储」根目录，再从里面浏览。\n" +
-                        "· SAF 每个目录都要单独查询一次，扫描明显比普通权限慢，这是它的固有代价。\n" +
-                        "· 授权会被系统持久保存，重启 App 不需要重新授权；卸载 App 后失效。",
+                    text = "1. 应用占用统计（推荐，零门槛）\n" +
+                        "   开启「使用情况访问」后，能读到每个应用的准确占用，包含 Android/data 部分。\n" +
+                        "   代价：只有聚合数字，看不到具体文件。\n\n" +
+                        "2. Shizuku（免 Root，但要装一次）\n" +
+                        "   借 ADB 身份读文件系统，能拿到完整文件树。\n\n" +
+                        "3. Root\n" +
+                        "   能力最强，能扫 /data 与系统分区。\n\n" +
+                        "SAF 在 Android 10 及以下仍然可以授权 Android/data，" +
+                        "所以这个入口保留了——换台旧设备或用旧系统时它依然有效。",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 Spacer(Modifier.height(12.dp))
                 Text(
-                    text = "如果 Android/data 实在选不中，可以改用 Shizuku（免 Root，但需安装一次）" +
-                        "或 Root。三条通道的效果一样，只是代价不同。",
+                    text = "顺带说明：SAF 的权限是沿目录树**向下**的。" +
+                        "授权一个目录只能访问它自己和它的子孙，子目录的授权不会反推给父目录，" +
+                        "所以不存在「授权 data 顺带打通 obb」这回事，每个目录都要单独授权。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

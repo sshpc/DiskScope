@@ -5,6 +5,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.storageanalyzer.access.AccessLevel
 import com.example.storageanalyzer.access.AccessManager
+import com.example.storageanalyzer.access.AppUsage
 import com.example.storageanalyzer.access.SafTree
 import com.example.storageanalyzer.access.Volume
 import com.example.storageanalyzer.data.FileNode
@@ -70,6 +71,20 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
     fun releaseSafTree(tree: SafTree) = repository.releaseSafTree(tree)
 
     fun safTreeFor(path: String): SafTree? = repository.safTreeFor(path)
+
+    // ---- 应用占用统计 ----
+
+    val appUsages: StateFlow<List<AppUsage>> = repository.appUsages
+    val appUsagesLoading: StateFlow<Boolean> = repository.appUsagesLoading
+
+    fun loadAppUsages(onDone: (List<AppUsage>) -> Unit = {}) {
+        viewModelScope.launch {
+            onDone(repository.loadAppUsages())
+        }
+    }
+
+    fun hasUsageStatsAccess(): Boolean =
+        com.example.storageanalyzer.util.PermissionUtils.hasUsageStatsAccess(getApplication())
 
     // ---- 扫描 ----
 

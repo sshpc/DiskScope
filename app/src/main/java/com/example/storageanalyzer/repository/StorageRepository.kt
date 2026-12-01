@@ -3,6 +3,8 @@ package com.example.storageanalyzer.repository
 import android.content.Context
 import com.example.storageanalyzer.access.AccessLevel
 import com.example.storageanalyzer.access.AccessManager
+import com.example.storageanalyzer.access.AppStorageStats
+import com.example.storageanalyzer.access.AppUsage
 import com.example.storageanalyzer.access.Volume
 import com.example.storageanalyzer.data.FileNode
 import com.example.storageanalyzer.data.ScanResult
@@ -35,6 +37,9 @@ class StorageRepository(
     private val scanManager = ScanManager(scanner)
 
     val accessManager = AccessManager(appContext)
+
+    /** 应用占用统计（需要「使用情况访问」权限；无权限时 load 返回空列表） */
+    private val appStats = AppStorageStats(appContext)
 
     val scanState: StateFlow<ScanState> = scanManager.state
 
@@ -315,6 +320,40 @@ class StorageRepository(
             Triple(node.size, node.fileCount, node.dirCountIncludingSelf())
         } else {
             Triple(node.size, 1L, 0L)
+        }
+    }
+
+    // ---- 应用占用统计（使用情况访问）----
+
+    /** 应用占用列表（按总占用降序）；未授权时为空 */
+    private val _appUsages = MutableStateFlow<List<AppUsage>>(emptyList())
+    val appUsages: StateFlow<List<AppUsage>> = _appUsages.asStateFlow()
+
+    /** 应用统计是否正在加载 */
+    private val _appUsagesLoading = MutableStateFlow(false)
+    val appUsagesLoading: StateFlow<Boolean> = _appUsagesLoading.asStateFlow()
+
+    /**
+     * 加载应用占用统计。
+     *
+     * 每个包一次 Binder 查询，几百个应用需要数秒，因此：
+     * - 只在用户主动进入该页面时调用，不在启动时预取；
+     * - 用协程取消支持用户中途离开；
+     * - 失败（未授权）时静默返回空列表，由 UI 提示去授权。
+     */
+    suspend fun loadAppUsages(): List<AppUsage> = withContext(Dispatchers.IO) {
+        _appUsagesLoading.value = true
+        try {
+            val list = appStats.load()
+            _appUsages.value = list
+            list
+        } catch (t: kotlinx.coroutines.CancellationException) {
+            throw t
+        } catch (t: Throwable) {
+            _appUsages.value = emptyList()
+            emptyList()
+        } finally {
+            _appUsagesLoading.value = false
         }
     }
 

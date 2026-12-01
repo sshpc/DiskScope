@@ -131,6 +131,8 @@ fun AccessLevelCard(
             }
             Spacer(Modifier.height(8.dp))
 
+            Spacer(Modifier.height(8.dp))
+
             // 已安装 Shizuku 但未授权时，直接给一个快捷入口
             if (shizukuInstalled && !shizukuGranted) {
                 Button(
@@ -145,7 +147,10 @@ fun AccessLevelCard(
             // 能力清单
             Spacer(Modifier.height(4.dp))
             CapabilityRow("共享存储（照片、下载、文档）", level.atLeast(AccessLevel.DIRECT))
-            CapabilityRow("Android/data、Android/obb", level.canReadRestrictedDirs || safTreeCount > 0)
+            CapabilityRow(
+                "Android/data、Android/obb（文件级）",
+                level.canReadRestrictedDirs || safTreeCount > 0,
+            )
             CapabilityRow("应用私有数据、系统分区", level == AccessLevel.ROOT)
         }
     }

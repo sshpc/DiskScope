@@ -1,18 +1,21 @@
 package com.example.storageanalyzer.access
 
+import android.os.Build
+
 /**
  * 文件系统访问通道。
  *
  * 这些通道**不是**一条严格的强弱阶梯，而是几条能力各异的路径：
  *
  * - [DIRECT]  普通应用权限。最快，但读不到 Android/data。
- * - [SAF]     用户手动授权目录树。合规、无需任何特权，**能进 Android/data**（若系统允许选中），
- *             代价是每个目录一次跨进程查询，慢一个量级。
+ * - [SAF]     用户手动授权目录树。合规、无需任何特权。**但 Android 11 起，
+ *             系统选择器对 Android/data 与 Android/obb 直接禁用「使用此文件夹」，
+ *             因此这条通道只在 Android 10 及以下能进这两个目录。**
  * - [SHIZUKU] 借 ADB 身份起 shell。能读 Android/data、Android/obb，速度接近 DIRECT。
  * - [ROOT]    uid=0。能读整个 /data 与系统分区。
  *
  * [rank] 只用来给 UI 排优先级和做「是否具备某能力」的判断，不代表包含关系：
- * SAF 与 SHIZUKU 都能读 Android/data，但互相不能替代。
+ * SAF 与 SHIZUKU 都能读受限目录，但互相不能替代。
  */
 enum class AccessLevel(
     val rank: Int,
@@ -36,7 +39,8 @@ enum class AccessLevel(
         rank = 2,
         label = "SAF 授权",
         shortLabel = "SAF",
-        description = "通过系统文件选择器授权目录，无需 Root 或安装其他软件；可访问 Android/data。",
+        description = "通过系统文件选择器授权目录，无需 Root 或安装其他软件。" +
+            "Android 11 起系统禁止选中 Android/data 与 Android/obb。",
     ),
     SHIZUKU(
         rank = 3,
@@ -58,13 +62,34 @@ enum class AccessLevel(
     val isPrivileged: Boolean
         get() = this == SHIZUKU || this == ROOT
 
-    /** 该级别能否读取 Android/data 这类被系统屏蔽的目录 */
+    /**
+     * 该级别能否读取 Android/data 这类被系统屏蔽的目录。
+     *
+     * 注意 SAF 是**版本相关**的：Android 11（API 30）起，DocumentsUI 对
+     * Android/data、Android/obb 硬编码拦截，按钮置灰，App 无法申请。
+     * 因此 SAF 在 API 30+ 上实际读不到这两个目录——把它当成「能读」会让
+     * UI 给出错误承诺，用户照着做必然失败。
+     */
     val canReadRestrictedDirs: Boolean
-        get() = this == SAF || isPrivileged
+        get() = when (this) {
+            SAF -> safCanReadRestricted(Build.VERSION.SDK_INT)
+            SHIZUKU, ROOT -> true
+            else -> false
+        }
 
     /** 该级别是否靠 shell 命令实现（影响会话生命周期管理） */
     val usesShell: Boolean
         get() = isPrivileged
+
+    companion object {
+        /**
+         * SAF 在给定 API 级别下能否读取受限目录。
+         *
+         * 抽成显式传参的纯函数，是为了让这段版本判断能被 JVM 单元测试覆盖
+         * （单元测试里 Build.VERSION.SDK_INT 恒为 0，直接读它会得到假阳性）。
+         */
+        fun safCanReadRestricted(sdkInt: Int): Boolean = sdkInt < Build.VERSION_CODES.R
+    }
 }
 
 /**

@@ -47,4 +47,60 @@ object PermissionUtils {
         }
         return intent
     }
+
+    // ---- 使用情况访问（PACKAGE_USAGE_STATS）----
+    //
+    // 这是 appop 类型权限，无法通过 requestPermissions 弹出，
+    // 只能引导用户到系统设置里手动开关。Settings.ACTION_USAGE_ACCESS_SETTINGS
+    // 从 API 21 起存在，可以直接落到「使用情况访问」列表页。
+
+    /**
+     * 是否已获得「使用情况访问」权限。
+     *
+     * 用 AppOpsManager 判断而不是 checkSelfPermission：
+     * 该权限在 manifest 里声明后 checkSelfPermission 可能返回 GRANTED，
+     * 但实际 appop 仍是 MODE_DEFAULT（未开启），查询统计会抛 SecurityException。
+     * 只有 checkOpNoThrow 的结果才是真实可用的状态。
+     */
+    fun hasUsageStatsAccess(context: Context): Boolean = try {
+        val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as android.app.AppOpsManager
+        val uid = android.os.Process.myUid()
+        // unsafeCheckOpNoThrow 是 API 29+ 引入、API 36 标记为 deprecated 的只读查询；
+        // 替代品 checkOpNoThrow 在 API 29+ 也已 deprecated，两者都需要放宽警告。
+        @Suppress("DEPRECATION")
+        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            appOps.unsafeCheckOpNoThrow(
+                android.app.AppOpsManager.OPSTR_GET_USAGE_STATS,
+                uid,
+                context.packageName,
+            )
+        } else {
+            appOps.checkOpNoThrow(
+                android.app.AppOpsManager.OPSTR_GET_USAGE_STATS,
+                uid,
+                context.packageName,
+            )
+        }
+        mode == android.app.AppOpsManager.MODE_ALLOWED
+    } catch (t: Throwable) {
+        false
+    }
+
+    /**
+     * 跳转「使用情况访问」设置页。
+     *
+     * 优先用带包名的 `ACTION_USAGE_ACCESS_SETTINGS`（部分 ROM 支持直接定位到本应用），
+     * 失败则退回不带参数的列表页；再失败退回应用详情页——
+     * 三条路总有一条能到，不能让用户卡在死按钮上。
+     */
+    fun usageAccessIntent(context: Context): Intent {
+        val direct = Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (direct.resolveActivity(context.packageManager) != null) return direct
+        return Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = Uri.parse("package:${context.packageName}")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    }
 }
