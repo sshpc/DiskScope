@@ -97,17 +97,19 @@ jobs:
             版本号 `${{ steps.version.outputs.name }}`（versionCode ${{ steps.version.outputs.code }}）· APK ${{ steps.version.outputs.size }}
 
             ### 本次更新
-            - 新增 SAF 通道：用系统文件选择器授权目录，无需 Root、无需安装任何软件即可扫描 `Android/data`
-            - 新增「特权与 SAF」页面，集中管理 SAF 授权、Shizuku 与 Root 三条通道
-            - SAF 授权经 `takePersistableUriPermission` 持久化，重启 App 依然有效
-            - SAF 授权目录支持扫描、浏览、Treemap、打开、分享、删除
-            - 原有 Root / Shizuku 通道保留，三条通道可共存
+            - 新增受限目录直读：不需要 Root、Shizuku 或任何软件即可进入 `Android/data` 与 `Android/obb`
+              并浏览完整目录结构（原理见 README「字符串拦截与路径改写」一节）
+            - 授予「所有文件访问」后，这两个目录里的文件、大小、打开、分享、删除全部可用；
+              未授予时只能看到目录骨架，界面会明确提示而不是给出 0 B
+            - 首页新增「应用数据（Android/data）」「应用外部数据（Android/obb）」两个存储卷
+            - 修正此前「Android 11 起 Android/data 彻底不可访问」的错误结论，相应文案与文档全部重写
+            - Shizuku / Root / SAF / 应用占用统计四条通道保留，可与直读通道共存
 
             ### 安装说明
             APK 使用 debug 签名（个人工具，便于直接安装）。覆盖安装即可保留数据。
 
-            > 读取 `Android/data` 有三种方式：SAF（无需特权）、Shizuku（免 Root，需安装一次）、Root。
-            > 部分系统版本的 DocumentsUI 会隐藏 `Android/data`，此时请改用 Shizuku 或 Root。
+            > 受限目录直读依赖系统按路径字符串拦截这一实现。若某机型改成按 inode 或按 uid 判定，
+            > 该通道会退化，此时请改用 Shizuku 或 Root。
             > 详见 README 的 Storage Permission 一节。
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
