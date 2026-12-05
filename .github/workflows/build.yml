@@ -37,11 +37,40 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
+      # Android 的 debug keystore 由 AGP 在 ~/.android/ 下按需生成，内容随机。
+      # 每次 CI 跑在干净的 runner 上，生成的 key 都不一样，于是每个 Release 的
+      # 签名证书都不同——用户安装新版本时会遇到
+      # INSTALL_FAILED_UPDATE_INCOMPATIBLE，只能先卸载再装，数据全没。
+      # 用固定 key 的 cache 把它钉住，后续构建才能覆盖安装。
+      #
+      # 注意：GitHub 的 cache 只增不改，key 一旦写上就不再更新。所以 cache 只负责
+      # 「跨 workflow run 复用同一把 key」，首次生成由下面的步骤完成。
+      - name: Restore debug keystore
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: android-debug-keystore-v1
+
       # 缓存 Gradle 依赖，第二次构建会快很多
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+
+      # 现有 Release（v1.1.0 / v1.3.0 / v1.3.1）各自用了不同的证书，
+      # 这个问题的修复从下一次发布开始生效，旧版本无法回溯统一。
+      - name: Ensure debug keystore exists
+        run: |
+          if [ ! -f "$HOME/.android/debug.keystore" ]; then
+            mkdir -p "$HOME/.android"
+            keytool -genkeypair -v -keystore "$HOME/.android/debug.keystore" \
+              -storepass android -alias androiddebugkey -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+            echo "generated a fresh debug keystore"
+          else
+            echo "reusing cached debug keystore"
+          fi
 
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
