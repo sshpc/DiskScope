@@ -129,16 +129,40 @@ fun AccessScreen(
 
             Spacer(Modifier.height(16.dp))
 
-            // ---- 应用占用（Android 11+ 上唯一不需要特权的定量方案）----
+            // ---- 受限目录（Android 11+ 免权限直读）----
             SectionCard(
-                title = "应用占用（推荐，无需 Root / 无需装其他软件）",
-                subtitle = "系统统计接口给出的每个应用准确占用，包含 Android/data 部分。",
+                title = "Android/data 与 Android/obb（免权限直读）",
+                subtitle = "不需要 Root、Shizuku 或其他软件即可进入并浏览目录结构；文件与大小需要「所有文件访问」。",
             ) {
                 Text(
-                    text = "Android 11 起，系统在文件层封死了 Android/data 与 Android/obb：" +
-                        "「所有文件访问」权限不覆盖它们，下面的 SAF 授权按钮在多数机型上" +
-                        "也会被系统直接禁用。想在不 Root、不装软件的前提下知道这些目录" +
-                        "占了多少空间，只能用系统的「使用情况访问」统计。",
+                    text = "Android 11 起，系统会在文件层拦截 Android/data 与 Android/obb：" +
+                        "普通应用打开这两个路径会得到「拒绝访问」，SAF 选择器也把它们置灰。\n\n" +
+                        "但这个拦截是按路径字符串匹配的，内核本身把路径当普通名字处理。" +
+                        "本应用在路径中插入一个不可见的零宽空格后访问，实际落到同一个目录上，" +
+                        "因此不需要任何权限就能进入这两个目录、浏览完整的目录结构。\n\n" +
+                        "差异在于文件：没有「所有文件访问」权限时，系统还会对读目录做一次按 uid 过滤，" +
+                        "其他应用的文件不会出现在结果里，统计接近 0。授予该权限后，" +
+                        "文件与大小都能读到，也能打开、分享、删除。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = "在首页的存储卷里选择「应用数据（Android/data）」即可开始扫描。",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+
+            Spacer(Modifier.height(12.dp))
+
+            // ---- 应用占用（按应用聚合的定量视图）----
+            SectionCard(
+                title = "应用占用（按应用汇总）",
+                subtitle = "系统统计接口给出的每个应用准确占用，含 Android/data 部分。",
+            ) {
+                Text(
+                    text = "想按应用看「谁占了多少」时用这里：数字由系统 UsageStats 直接给出，" +
+                        "不需要任何存储权限，也不受文件层拦截影响。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -159,8 +183,8 @@ fun AccessScreen(
             SectionCard(
                 title = "SAF 授权（Android 10 及以下可用）",
                 subtitle = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-                    "你的系统版本上，Android/data 与 Android/obb 已被系统禁止选中；" +
-                        "SAF 仍可用于授权共享存储中的其他目录。"
+                    "你的系统版本上选择器会拒绝 Android/data；" +
+                        "该目录已由上面的直读通道覆盖，SAF 仍可用于其他目录。"
                 } else {
                     "用系统文件选择器亲手授权目录，授权后重启 App 依然有效。"
                 },
@@ -417,7 +441,7 @@ private fun SafExplanationDialog(onDismiss: () -> Unit) {
                 Text(
                     text = "你在系统文件选择器里点「使用此文件夹」时，如果看到" +
                         "「无法使用此文件夹 / 为了保护隐私，请选择其他文件夹」，" +
-                        "那不是权限被拒，也不是本 App 的问题。",
+                        "那不是权限被拒，也不是本 App 的问题——那是 DocumentsUI 的硬编码拦截。",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 Spacer(Modifier.height(12.dp))
@@ -434,13 +458,14 @@ private fun SafExplanationDialog(onDismiss: () -> Unit) {
                 Text("那还有什么办法", style = MaterialTheme.typography.titleSmall)
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = "1. 应用占用统计（推荐，零门槛）\n" +
-                        "   开启「使用情况访问」后，能读到每个应用的准确占用，包含 Android/data 部分。\n" +
-                        "   代价：只有聚合数字，看不到具体文件。\n\n" +
-                        "2. Shizuku（免 Root，但要装一次）\n" +
-                        "   借 ADB 身份读文件系统，能拿到完整文件树。\n\n" +
-                        "3. Root\n" +
-                        "   能力最强，能扫 /data 与系统分区。\n\n" +
+                    text = "1. 受限目录直读（默认开启，零门槛）\n" +
+                        "   首页的「应用数据（Android/data）」「应用外部数据（Android/obb）」两个卷，" +
+                        "不需要任何权限即可浏览并统计大小。\n" +
+                        "   代价：读取文件内容需要「所有文件访问」权限。\n\n" +
+                        "2. 应用占用统计\n" +
+                        "   开启「使用情况访问」后，能按应用读到准确占用，包含 Android/data 部分。\n\n" +
+                        "3. Shizuku / Root（可选）\n" +
+                        "   拿到 shell 身份后可完整读写，Root 还能扫 /data 与系统分区。\n\n" +
                         "SAF 在 Android 10 及以下仍然可以授权 Android/data，" +
                         "所以这个入口保留了——换台旧设备或用旧系统时它依然有效。",
                     style = MaterialTheme.typography.bodySmall,

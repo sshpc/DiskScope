@@ -116,8 +116,15 @@ class StorageRepository(
     }
 
     fun startScan(volume: Volume) {
-        // SAF 卷用 SAF 通道；它的 level 与特权等级无关，单独处理
-        val level = if (volume.safTree != null) AccessLevel.SAF else accessManager.current
+        // SAF 卷用 SAF 通道；它的 level 与特权等级无关，单独处理。
+        // 受限目录（Android/data、Android/obb）在无特权时靠路径改写直读，
+        // 能力上等价于「普通权限」，因此按 DIRECT 记账，UI 据此提示哪些文件打不开。
+        val level = when {
+            volume.safTree != null -> AccessLevel.SAF
+            volume.kind == com.example.storageanalyzer.access.VolumeKind.RESTRICTED ->
+                if (accessManager.current.isPrivileged) accessManager.current else AccessLevel.DIRECT
+            else -> accessManager.current
+        }
         val lister = accessManager.listerFor(volume)
         if (lister == null) {
             // 特权会话可能已被系统回收：明确报错而不是静默什么都不做

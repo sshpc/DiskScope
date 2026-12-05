@@ -8,6 +8,7 @@ import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import com.example.storageanalyzer.access.AccessLevel
 import com.example.storageanalyzer.access.Lister
+import com.example.storageanalyzer.access.RestrictedPath
 import com.example.storageanalyzer.access.ShellLister
 import com.example.storageanalyzer.access.ShellSession
 import com.example.storageanalyzer.data.FileNode
@@ -105,6 +106,23 @@ object FileUtils {
     }
 
     /**
+     * 受限目录（Android/data、Android/obb）中的文件本进程能否读取。
+     *
+     * 与 [isLocallyReadable] 分开：这些文件只有在持有「所有文件访问」权限时才能读，
+     * 而且必须以改写后的路径访问。返回 true 时路径本身是带零宽字符的，
+     * **不能**直接交给 FileProvider 分享，只能经 [copyViaRestricted] 复制到缓存。
+     */
+    fun isRestrictedReadable(path: String): Boolean {
+        val encoded = RestrictedPath.encode(path) ?: return false
+        return try {
+            val f = File(encoded)
+            f.exists() && f.canRead() && f.isFile
+        } catch (t: Throwable) {
+            false
+        }
+    }
+
+    /**
      * 把本进程读不到的文件复制到应用缓存，返回本地可分享的 File。
      * 普通可读文件直接返回原 File。
      *
@@ -131,6 +149,8 @@ object FileUtils {
         val target = File(cacheDir, "${node.size}_${node.name}")
         if (target.exists() && target.length() == node.size) return target
 
+        if (copyViaRestricted(node.path, target)) return target
+
         if (safTree != null) {
             copyViaSaf(context, node.path, safTree, target)?.let { if (it) return target }
         }
@@ -153,6 +173,31 @@ object FileUtils {
         }
         val out = shell.exec(script) ?: return null
         return if (out.contains("__COPY_OK__")) target else null
+    }
+
+    /**
+     * 通过路径改写读取受限目录中的文件。
+     *
+     * 这是免特权的最后一条通道：需要「所有文件访问」权限，
+     * 但不需要 Root / Shizuku / SAF。复制到缓存后再交给系统打开，
+     * 避免把带零宽字符的路径暴露给 FileProvider。
+     */
+    private fun copyViaRestricted(path: String, target: File): Boolean {
+        val encoded = RestrictedPath.encode(path) ?: return false
+        return try {
+            val src = File(encoded)
+            if (!src.exists() || !src.isFile || !src.canRead()) return false
+            src.inputStream().use { ins ->
+                target.outputStream().use { outs -> ins.copyTo(outs) }
+            }
+            target.length() > 0
+        } catch (t: Throwable) {
+            try {
+                target.delete()
+            } catch (_: Throwable) {
+            }
+            false
+        }
     }
 
     /** 通过 SAF 复制；返回 null 表示该路径不在授权树内 */
@@ -257,6 +302,17 @@ object FileUtils {
             val ok = if (isDirectory) file.deleteRecursively() else file.delete()
             if (ok) return true
             // 普通删除失败时，继续尝试 SAF / 特权通道
+        }
+
+        // 受限目录：路径改写后由本进程直接删（需要「所有文件访问」权限）
+        RestrictedPath.encode(path)?.let { encoded ->
+            val restricted = File(encoded)
+            val ok = try {
+                if (isDirectory) restricted.deleteRecursively() else restricted.delete()
+            } catch (t: Throwable) {
+                false
+            }
+            if (ok) return true
         }
 
         // SAF：需要该路径落在授权树内

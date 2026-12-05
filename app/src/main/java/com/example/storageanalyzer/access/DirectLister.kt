@@ -11,7 +11,12 @@ import java.io.IOException
  * 普通权限下的目录列举：直接走 `java.io.File`。
  *
  * 优点是不需要任何额外进程，速度最快；
- * 缺点是受 Scoped Storage 与 SELinux 限制，读不到 Android/data、/data 等目录。
+ * 缺点是受 Scoped Storage 与 SELinux 限制，读不到 /data 等目录。
+ *
+ * 唯一例外是 Android/data 与 Android/obb：系统在 FUSE 层按**路径字符串**拦截它们，
+ * 只要在路径里插一个不可见的零宽空格就能落到同一个 inode 上，
+ * 不需要 Root、Shizuku 或「所有文件访问」权限即可列举并统计大小。
+ * 具体原理与能力边界见 [RestrictedPath]，这里只负责在真正 IO 前改写路径。
  */
 class DirectLister : Lister {
 
@@ -27,14 +32,7 @@ class DirectLister : Lister {
         paths.forEachIndexed { index, path ->
             // 逐目录检查取消：一层可能有上万个目录，只在层间检查会让「取消」迟迟不生效
             currentCoroutineContext().ensureActive()
-            val dir = File(path)
-            val entries = try {
-                dir.listFiles()
-            } catch (e: SecurityException) {
-                null
-            } catch (e: IOException) {
-                null
-            }
+            val entries = listFiles(path)
 
             if (entries == null) {
                 onDir(index, null, false)
@@ -69,6 +67,32 @@ class DirectLister : Lister {
                 }
                 onDir(index, raw, true)
             }
+        }
+    }
+
+    /**
+     * 列出目录内容，受限目录（Android/data、Android/obb）自动走路径改写。
+     *
+     * 只有真正需要时才会尝试改写：普通目录不受影响，
+     * 不会因为一次多余的 `listFiles()` 拖慢 DFS。
+     */
+    private fun listFiles(path: String): Array<File>? {
+        val direct = try {
+            File(path).listFiles()
+        } catch (e: SecurityException) {
+            null
+        } catch (e: IOException) {
+            null
+        }
+        if (direct != null) return direct
+
+        val encoded = RestrictedPath.encode(path) ?: return null
+        return try {
+            File(encoded).listFiles()
+        } catch (e: SecurityException) {
+            null
+        } catch (e: IOException) {
+            null
         }
     }
 

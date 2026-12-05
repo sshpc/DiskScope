@@ -17,8 +17,8 @@ import androidx.compose.ui.unit.dp
 /**
  * 「如何读取 Android/data」说明。
  *
- * Android 11+ 起，Android/data 与 Android/obb 被系统从普通文件 API 中屏蔽
- * （MANAGE_EXTERNAL_STORAGE 也不覆盖）。业界通行做法有两条：
+ * 第一档是应用内置的路径改写通道（见 RestrictedPath），默认就能用；
+ * 下面列的两档是可选的增强：
  * 1. Shizuku：免 Root，用 ADB 身份执行命令；
  * 2. Root：直接以 uid=0 执行。
  */
@@ -26,7 +26,7 @@ import androidx.compose.ui.unit.dp
 fun ShizukuHelpDialog(onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("读取 Android/data 的两种方式") },
+        title = { Text("读取 Android/data 的三种方式") },
         text = {
             Column(
                 modifier = Modifier
@@ -34,13 +34,26 @@ fun ShizukuHelpDialog(onDismiss: () -> Unit) {
                     .verticalScroll(rememberScrollState()),
             ) {
                 Text(
-                    text = "Android 11 起，系统禁止普通应用直接读取 Android/data 与 Android/obb，" +
-                        "「所有文件访问权限」也不包含它们。可用以下任一方式获取完整视图：",
+                    text = "Android 11 起，系统会拦截普通应用对 Android/data 与 Android/obb 的访问。" +
+                        "「所有文件访问」能让其中的文件可见可读，但绕不开目录本身的拦截。",
                     style = MaterialTheme.typography.bodyMedium,
                 )
 
                 Spacer(Modifier.height(14.dp))
-                Text("① Shizuku（推荐，无需 Root）", style = MaterialTheme.typography.titleSmall)
+                Text("① 内置直读（默认可用，零配置）", style = MaterialTheme.typography.titleSmall)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "本应用在访问这两个目录时会改写路径，绕过系统的字符串拦截，" +
+                        "不需要 Root、Shizuku 或任何授权即可进入并浏览目录结构。" +
+                        "在首页选择「应用数据（Android/data）」或「应用外部数据（Android/obb）」即可。\n\n" +
+                        "系统还会按 uid 过滤读目录结果：没有「所有文件访问」权限时，" +
+                        "其他应用的文件不会显示，因此看不到大小；开启该权限后文件与大小都正常。" +
+                        "打开或删除其他应用的文件同样需要该权限。",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+
+                Spacer(Modifier.height(14.dp))
+                Text("② Shizuku（可选，无需 Root）", style = MaterialTheme.typography.titleSmall)
                 Spacer(Modifier.height(4.dp))
                 Text(
                     text = "1. 从应用商店或 shizuku.rikka.app 安装 Shizuku\n" +
@@ -51,7 +64,7 @@ fun ShizukuHelpDialog(onDismiss: () -> Unit) {
                 )
 
                 Spacer(Modifier.height(14.dp))
-                Text("② Root", style = MaterialTheme.typography.titleSmall)
+                Text("③ Root（可选）", style = MaterialTheme.typography.titleSmall)
                 Spacer(Modifier.height(4.dp))
                 Text(
                     text = "设备已 Root 并授予本应用超级用户权限时，可扫描整个 /data 与系统分区，" +

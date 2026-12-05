@@ -40,6 +40,8 @@ fun AccessLevelCard(
     shizukuInstalled: Boolean,
     shizukuGranted: Boolean,
     safTreeCount: Int,
+    /** 是否持有「所有文件访问」权限；决定受限目录里的文件能否打开 */
+    allFilesAccess: Boolean,
     onRequestStorage: () -> Unit,
     onRequestShizuku: () -> Unit,
     onOpenShizukuHelp: () -> Unit,
@@ -89,11 +91,11 @@ fun AccessLevelCard(
                 Text(
                     text = buildString {
                         if (level.canReadRestrictedDirs) {
-                            append("已可读取 Android/data 等受限目录。")
+                            append("已可完整读取 Android/data 等受限目录。")
                         } else if (level.atLeast(AccessLevel.DIRECT)) {
-                            append("Android/data 需要 SAF 授权、Shizuku 或 Root 才能读取。")
+                            append("Android/data 的目录结构可以直接读；文件与大小需要「所有文件访问」。")
                         } else {
-                            append("尚未授权，无法扫描任何目录。")
+                            append("Android/data、Android/obb 的目录结构仍可直接浏览。")
                         }
                     },
                     style = MaterialTheme.typography.bodySmall,
@@ -125,7 +127,7 @@ fun AccessLevelCard(
                     } else if (safTreeCount > 0) {
                         "管理特权与 SAF 授权（已授权 $safTreeCount 个目录）"
                     } else {
-                        "读取 Android/data（SAF / Shizuku / Root）"
+                        "权限与受限目录说明"
                     }
                 )
             }
@@ -147,9 +149,11 @@ fun AccessLevelCard(
             // 能力清单
             Spacer(Modifier.height(4.dp))
             CapabilityRow("共享存储（照片、下载、文档）", level.atLeast(AccessLevel.DIRECT))
+            // 目录结构不需要任何权限，这是本应用的默认能力
+            CapabilityRow("Android/data、Android/obb（目录结构）", true)
             CapabilityRow(
-                "Android/data、Android/obb（文件级）",
-                level.canReadRestrictedDirs || safTreeCount > 0,
+                "受限目录中的文件与大小",
+                level.canReadRestrictedDirs || safTreeCount > 0 || allFilesAccess,
             )
             CapabilityRow("应用私有数据、系统分区", level == AccessLevel.ROOT)
         }

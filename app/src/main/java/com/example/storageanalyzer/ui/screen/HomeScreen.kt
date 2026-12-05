@@ -136,6 +136,7 @@ fun HomeScreen(
                     shizukuInstalled = snapshot.shizukuInstalled,
                     shizukuGranted = snapshot.shizukuGranted,
                     safTreeCount = snapshot.safTreeCount,
+                    allFilesAccess = snapshot.directAvailable,
                     onRequestStorage = {
                         if (PermissionUtils.needsRuntimePermission()) {
                             permissionLauncher.launch(PermissionUtils.runtimePermission())
@@ -149,8 +150,8 @@ fun HomeScreen(
 
                 Spacer(Modifier.height(10.dp))
 
-                // Android/data 被系统封死时的定量替代方案：
-                // 拿不到文件树，但能拿到每个应用的准确占用
+                // 按应用汇总的定量视图：不需要任何权限，
+                // 与受限目录的文件树互补
                 AppStorageEntry(onClick = onOpenAppStorage)
 
                 Spacer(Modifier.height(12.dp))
@@ -184,9 +185,11 @@ fun HomeScreen(
                     )
                     Spacer(Modifier.height(12.dp))
 
-                    // SAF 卷拿不到 StatFs 容量，显示说明卡而不是空的容量环
+                    // SAF 卷与受限目录拿不到 StatFs 容量，显示说明卡而不是空的容量环
                     if (selected.kind == com.example.storageanalyzer.access.VolumeKind.SAF_DIR) {
                         SafVolumeCard(volume = selected)
+                    } else if (selected.kind == com.example.storageanalyzer.access.VolumeKind.RESTRICTED) {
+                        RestrictedVolumeCard(volume = selected)
                     } else {
                         StorageOverview(volume = selected)
                     }
@@ -205,6 +208,7 @@ fun HomeScreen(
                         viewModel = viewModel,
                         volume = selected,
                         scanState = scanState,
+                        allFilesAccess = snapshot.directAvailable,
                     )
                 }
             }
@@ -282,7 +286,7 @@ private fun AppStorageEntry(onClick: () -> Unit) {
                     fontWeight = FontWeight.Medium,
                 )
                 Text(
-                    text = "系统不再允许直接读取该目录；这里用系统统计接口给出每个应用的准确占用",
+                    text = "按应用查看占用，含系统统计接口给出的准确数值",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -318,6 +322,79 @@ private fun VolumeChips(
                 colors = FilterChipDefaults.filterChipColors(
                     disabledLabelColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
                 ),
+            )
+        }
+    }
+}
+
+/**
+ * 受限目录缺少「所有文件访问」时的解释条。
+ *
+ * 这种情况下 FUSE 会按 uid 过滤 readdir 结果：目录还在，别人的文件直接消失，
+ * 于是「扫描完成，占用 0 B」。不解释的话用户只会觉得应用坏了。
+ */
+@Composable
+private fun MissingAllFilesHint() {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f),
+        ),
+    ) {
+        Column(Modifier.padding(16.dp)) {
+            Text(
+                text = "只看到了目录骨架",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "没有「所有文件访问」权限时，系统会把其他应用的文件从读取结果里过滤掉，" +
+                    "所以这里的目录、文件数偏少，占用接近 0。" +
+                    "这不是扫描出错；开启该权限后重新扫描即可看到真实大小。",
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+    }
+}
+
+/**
+ * 受限目录（Android/data、Android/obb）的说明卡。
+ *
+ * 这类目录没有独立的 StatFs 容量，而且「能列目录」与「能读文件」是两件事：
+ * 前者无需任何权限，后者需要「所有文件访问」。卡里必须把这点讲清楚，
+ * 否则用户会以为扫描出来的结果是坏的。
+ */
+@Composable
+private fun RestrictedVolumeCard(volume: Volume) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.35f),
+        ),
+    ) {
+        Column(Modifier.padding(20.dp)) {
+            Text(
+                text = volume.label,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = volume.rootPath,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = "系统从 Android 11 起会拦截这两个目录，但拦截只看路径字符串。" +
+                    "本应用改写路径后即可直接进入，不需要 Root、Shizuku 或其他软件。\n\n" +
+                    "有无「所有文件访问」权限，看到的内容不同：\n" +
+                    "· 没有该权限：可以浏览完整的目录结构，但其他应用的文件会被系统隐藏，" +
+                    "统计结果接近 0；\n" +
+                    "· 有该权限：文件与大小都能统计，也能打开、分享、删除。\n\n" +
+                    "想在系统设置里开启，点上方的「授予存储权限」。",
+                style = MaterialTheme.typography.bodySmall,
             )
         }
     }
@@ -365,6 +442,7 @@ private fun ScanAction(
     viewModel: HomeViewModel,
     volume: Volume,
     scanState: ScanState,
+    allFilesAccess: Boolean,
 ) {
     when (scanState) {
         is ScanState.Scanning -> {
@@ -395,6 +473,13 @@ private fun ScanAction(
                     inaccessibleCount = result.inaccessibleCount,
                     onRescan = { viewModel.startScan(volume) },
                 )
+                // 受限目录在缺权限时只会扫到目录骨架，必须解释，否则用户以为是统计错误
+                if (!allFilesAccess &&
+                    volume.kind == com.example.storageanalyzer.access.VolumeKind.RESTRICTED
+                ) {
+                    Spacer(Modifier.height(10.dp))
+                    MissingAllFilesHint()
+                }
             } else {
                 ScanButton(volume = volume, onScan = { viewModel.startScan(volume) })
             }
@@ -479,7 +564,7 @@ private fun ScanResultSummary(
                         append(FormatUtils.formatCount(inaccessibleCount))
                         append(" 个目录无法访问")
                         if (accessLevel == AccessLevel.DIRECT) {
-                            append("，它们多半位于 Android/data 等受限位置。")
+                            append("，它们多半属于其他应用，读取内容需要「所有文件访问」权限。")
                         } else {
                             append("。")
                         }

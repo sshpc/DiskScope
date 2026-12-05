@@ -22,6 +22,11 @@ DiskScope 是一个基于 **Kotlin + Jetpack Compose** 开发的 Android 存储�
   - 文件数量 / 目录数量
   - 扫描耗时
   - 支持取消扫描
+- 🚪 **受限目录直读（免权限进入 `Android/data` / `Android/obb`）**
+
+  - 不需要 Root、Shizuku、SAF，也不需要「所有文件访问」即可进入这两个目录
+  - 原理是路径改写：拦截器只匹配路径字符串，内核把它当普通名字处理（详见下文）
+  - 授予「所有文件访问」后，文件与大小都能读到，并支持打开、分享、删除
 - 🔓 **特权访问（Root / Shizuku）**
 
   - 自动探测并优先使用最高可用权限
@@ -35,7 +40,7 @@ DiskScope 是一个基于 **Kotlin + Jetpack Compose** 开发的 Android 存储�
   - 按应用列出「应用本体 / 数据 / 缓存」三段占用
   - 数据部分包含 `Android/data/<包名>` 与内部私有目录
   - 支持按总占用或数据占用排序、过滤系统应用
-  - Android 11+ 上 SAF 已被系统禁用时的唯一零特权方案（只有聚合值，无文件树）
+  - 按应用汇总的定量视图（只有聚合值，无文件树）；要文件树请用上面的受限目录直读
 - 📁 **目录分析**
 
   - 按目录查看空间占用
@@ -123,6 +128,7 @@ app/
 
         access/                 ← 访问通道抽象层
             AccessLevel.kt      通道枚举（NONE/DIRECT/SAF/SHIZUKU/ROOT）
+            RestrictedPath.kt   受限目录的路径改写（绕过 Android/data 的字符串拦截）
             AccessManager.kt    通道探测、存储卷枚举、会话与 SAF 授权管理
             AccessProviders.kt  Root / Shizuku 通道实现与探测
             AppStorageStats.kt  应用占用统计（StorageStatsManager，使用情况访问）
@@ -166,6 +172,7 @@ app/
 
 - `LsParserTest`（15 项）：各 ROM 的 `ls -lA` 输出格式差异
 - `SafGrantStoreTest`（16 项）：SAF document id ↔ 路径映射，以及 SAF 在 API 30+ 读不到受限目录的版本判断
+- `RestrictedPathTest`（7 项）：受限路径的改写与还原、边界（`MyAndroid/data`、`Android/Data` 不应命中）
 
 ## 🔐 Storage Permission
 
@@ -176,6 +183,7 @@ Android 从 Scoped Storage 开始限制应用对文件系统的访问，因此 D
 | 通道 | 获取方式 | 能扫描的范围 | 速度 |
 | --- | --- | --- | --- |
 | 普通权限 | `MANAGE_EXTERNAL_STORAGE`（Android 11+）或 `READ_EXTERNAL_STORAGE` | 共享存储 `/storage/emulated/0` | 最快 |
+| **受限目录直读** | 无（默认开启） | `Android/data`、`Android/obb` 的**目录结构**；有 `MANAGE_EXTERNAL_STORAGE` 时还能拿到文件、大小并读写 | 最快 |
 | **应用占用统计** | `PACKAGE_USAGE_STATS`（使用情况访问） | 每个应用的聚合占用（含 `Android/data` 部分），**非文件树** | 秒级 |
 | SAF | 用户用系统文件选择器亲手授权目录 | 被授权的目录树。**Android 11+ 无法选中 `Android/data` / `Android/obb`** | 慢 |
 | Shizuku | Shizuku / Sui 以 ADB（shell）身份授权 | `Android/data`、`Android/obb` | 快 |
@@ -183,19 +191,31 @@ Android 从 Scoped Storage 开始限制应用对文件系统的访问，因此 D
 
 在 App 内的「特权与 SAF」页面可以查看和管理全部通道。
 
-### 为什么 `Android/data` 需要额外授权
+### `Android/data` 其实进得去：字符串拦截与路径改写
 
-Android 11 起，系统在文件 API 层面**屏蔽**了 `Android/data` 与 `Android/obb`——连「所有文件访问权限」（MANAGE_EXTERNAL_STORAGE）也不覆盖它们。这是系统行为，不是本 App 的缺陷。
+Android 11 起，系统会拦截普通应用对 `Android/data` 与 `Android/obb` 的访问：直接打开这两个路径会得到 `EACCES`，SAF 的目录选择器也把 `使用此文件夹` 置灰（`Can't use this folder / To protect your privacy, choose another folder`，对应 AOSP 字符串 `directory_blocked_header_title` / `directory_blocked_header_subtitle`）。
 
-更彻底的是：**SAF 的目录选择器也走不通**。从 API 30 开始，DocumentsUI 对这两个目录硬编码拦截，`使用此文件夹` 按钮直接置灰，并显示 `Can't use this folder / To protect your privacy, choose another folder`（对应 AOSP 字符串 `directory_blocked_header_title` / `directory_blocked_header_subtitle`）。App 连发起请求的机会都没有，这不是权限被拒。
+但这个拦截发生在 **FUSE 的路径字符串匹配**上，而不是在内核的目录权限上。`/storage/emulated/0/Android/data` 会被规则命中，而 `/storage/emulated/0/\u200BAndroid/data`（在 `Android` 前插入一个零宽空格 U+200B，渲染上完全不可见）在匹配器看来是另一个名字，绕过规则后落到**同一个 inode**上——`stat` 两者 inode 相同，可复现。
 
-所以要读到这部分数据，实际可选的路只有三条：
+MT 管理器一类工具能在未 Root、未装 Shizuku 的手机上浏览 `Android/data`，用的就是这个办法。DiskScope 现在也内置了这条通道（`RestrictedPath`），在首页选择「应用数据（Android/data）」或「应用外部数据（Android/obb）」即可。
 
-- **应用占用统计**（无需 Root、无需装任何软件，推荐）：在首页点「查看应用占用」，按提示开启「使用情况访问」。能拿到每个应用的准确占用，数据部分包含 `Android/data/<包名>`。**代价是只有聚合数字，没有文件树。**
-- **Shizuku**（免 Root，但需安装一次）：用 ADB 调试身份运行命令，能拿到完整文件树，速度接近普通权限。
-- **Root**：设备已 Root 时自动检测并优先使用。
+**能做到什么，取决于有没有「所有文件访问」权限**（实测 targetSdk 36，Android 15）：
 
-SAF 入口在 Android 10 及以下仍然有效，因此代码里保留了这条通道。
+| 能力 | 无任何权限 | 有 `MANAGE_EXTERNAL_STORAGE` |
+| --- | --- | --- |
+| 进入目录、列出子目录 | ✅ | ✅ |
+| 列出其他应用的文件、读取大小 | ❌（FUSE 按 uid 过滤 readdir，别人的文件直接不出现） | ✅ |
+| 统计占用 | ⚠️ 接近 0（只有目录骨架） | ✅ 准确 |
+| 打开 / 分享 / 删除 | ❌ | ✅ |
+
+最后一行那个「❌ 不报错，只是空列表」最容易造成误解：扫描会「成功」但结果是 0 B。因此缺少该权限时，扫描结果下方会明确提示「只看到了目录骨架」，而不是让用户以为工具算错了。
+
+其余几条通道（Shizuku、Root、SAF、应用占用统计）依然保留，它们的价值在于能覆盖 `Android/data` **之外**的范围：
+
+- **Shizuku**（免 Root，但需安装一次）：以 ADB 身份运行命令，能拿到完整文件树，也能读 `/data` 下的部分内容，速度接近普通权限。
+- **Root**：扫描整个磁盘，包括 `/data` 与系统分区。
+- **SAF**：在 Android 10 及以下仍然可以授权 `Android/data`；Android 11+ 上仍可用于共享存储中的其他目录。
+- **应用占用统计**：按应用汇总的定量视图，零权限，但只有聚合数字。
 
 授权后无需重装或重启，回到首页会自动重新检测。
 
@@ -246,7 +266,8 @@ StorageScanner.scan()  →  ShellLister.list()  →  ls -lA（按批提交，一
 
 ### 已知限制
 
-- Android 11 起，部分系统版本的 DocumentsUI 会**隐藏** `Android/data`，导致在 SAF 选择器里根本点不到这个目录。这是系统行为，无法绕过；遇到时改用 Shizuku 或 Root。
+- 路径改写依赖系统「按字符串拦截」的现有实现。OEM 若改成按 inode 或按 uid 过滤目录内容，这条通道会在对应机型上退化为「只能看到目录骨架」——那种情况下请改用 Shizuku / Root。
+- Android 11 起，部分系统版本的 DocumentsUI 会**隐藏** `Android/data`，导致在 SAF 选择器里根本点不到这个目录。这是系统行为，无法绕过；该目录已由路径改写通道覆盖。
 - SAF 通道不支持按 inode 去重，同一数据通过不同挂载点出现时可能重复统计。
 - SAF 授权在 App 卸载后失效。
 

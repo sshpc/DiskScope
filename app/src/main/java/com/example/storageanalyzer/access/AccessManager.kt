@@ -49,6 +49,14 @@ enum class VolumeKind {
 
     /** 通过 SAF 授权的目录（如 Android/data） */
     SAF_DIR,
+
+    /**
+     * 系统封禁但可绕过直读的目录（Android/data、Android/obb）。
+     *
+     * 枚举与统计大小不需要任何权限，只有读取文件内容需要「所有文件访问」。
+     * 具体原理见 [RestrictedPath]。
+     */
+    RESTRICTED,
 }
 
 /**
@@ -236,6 +244,8 @@ class AccessManager(private val context: Context) {
     /** 该卷当前能否扫描 */
     fun canScan(volume: Volume): Boolean = when {
         volume.safTree != null -> true
+        // 受限目录的路径改写不受任何权限限制
+        volume.kind == VolumeKind.RESTRICTED -> true
         volume.requiredLevel == AccessLevel.DIRECT -> directAvailable
         else -> current.isPrivileged
     }
@@ -301,7 +311,33 @@ class AccessManager(private val context: Context) {
             )
         )
 
-        // 2. SD 卡 /storage/XXXX-XXXX 与 /mnt/media_rw/XXXX-XXXX
+        // 2. Android/data 与 Android/obb
+        //
+        // 系统在 FUSE 层按路径字符串封禁这两个目录，插入零宽空格即可直读，
+        // 不需要 Root、Shizuku 或「所有文件访问」。这类卷永远可扫描，
+        // 只是「能不能打开文件」取决于是否持有「所有文件访问」权限。
+        val sharedRoot = shared.absolutePath.trimEnd('/')
+        listOf(
+            "应用数据（Android/data）" to "$sharedRoot/Android/data",
+            "应用外部数据（Android/obb）" to "$sharedRoot/Android/obb",
+        ).forEach { (label, path) ->
+            if (restrictedDirExists(path)) {
+                out.add(
+                    Volume(
+                        label = label,
+                        rootPath = path,
+                        totalBytes = 0L,
+                        availableBytes = 0L,
+                        kind = VolumeKind.RESTRICTED,
+                        requiredLevel = AccessLevel.DIRECT,
+                        available = true,
+                        unavailableReason = null,
+                    )
+                )
+            }
+        }
+
+        // 3. SD 卡 /storage/XXXX-XXXX 与 /mnt/media_rw/XXXX-XXXX
         for (dir in removableRoots()) {
             val stat = statFs(dir.absolutePath) ?: continue
             out.add(
@@ -317,7 +353,7 @@ class AccessManager(private val context: Context) {
             )
         }
 
-        // 3. 应用数据 /data
+        // 4. 应用数据 /data
         //
         // 只有 Root 才列出来：Shizuku 的 shell 身份对 /data/data/<pkg> 一律 Permission denied，
         // 扫出来会是一大片「无法访问」，既慢又没有信息量。
@@ -340,7 +376,7 @@ class AccessManager(private val context: Context) {
             }
         }
 
-        // 4. 整个文件系统（仅 root）
+        // 5. 整个文件系统（仅 root）
         if (current == AccessLevel.ROOT) {
             val stat = statFsPrivileged("/")
             out.add(
@@ -356,7 +392,7 @@ class AccessManager(private val context: Context) {
             )
         }
 
-        // 5. 用户通过 SAF 授权的目录树
+        // 6. 用户通过 SAF 授权的目录树
         //
         // 同一份数据可能既被特权通道覆盖、又有 SAF 授权。
         // 这里仍然独立列出：SAF 卷的意义是「不依赖任何特权」，
@@ -428,6 +464,18 @@ class AccessManager(private val context: Context) {
         }
 
         return candidates.distinctBy { it.absolutePath }.filter { !ScanPrune.shouldSkip(it.absolutePath) }
+    }
+
+    /**
+     * 受限目录是否存在。
+     *
+     * 直接 `exists()` 在 Android 11+ 上会被 FUSE 判为不可访问，
+     * 所以这里连同改写后的路径一起判断；两者都不成立才认为设备上没有这个目录。
+     */
+    private fun restrictedDirExists(path: String): Boolean {
+        if (canReadPath(path)) return true
+        val encoded = RestrictedPath.encode(path) ?: return false
+        return File(encoded).exists()
     }
 
     private fun canReadPath(path: String): Boolean = try {

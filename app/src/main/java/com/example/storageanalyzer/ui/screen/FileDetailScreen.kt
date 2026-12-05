@@ -40,6 +40,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
+import com.example.storageanalyzer.access.RestrictedPath
 import com.example.storageanalyzer.data.FileNode
 import com.example.storageanalyzer.ui.component.DeleteConfirmDialog
 import com.example.storageanalyzer.util.FileUtils
@@ -68,6 +69,11 @@ fun FileDetailScreen(
     val safTree = node?.let { viewModel.safTreeFor(it.path) }
     val cachesLocally = node != null && !node.isDirectory &&
         FileUtils.isLocallyReadable(node.path)
+    // Android/data、Android/obb 里的文件：路径改写后能否读，取决于「所有文件访问」权限
+    val restricted = node != null && RestrictedPath.isRestricted(node.path)
+    val restrictedReadable = node != null && restricted && !node.isDirectory &&
+        FileUtils.isRestrictedReadable(node.path)
+    val readableNow = cachesLocally || restrictedReadable
 
     Scaffold(
         topBar = {
@@ -137,9 +143,14 @@ fun FileDetailScreen(
                 Spacer(Modifier.height(20.dp))
 
                 if (!node.isDirectory) {
-                    if (!cachesLocally) {
+                    if (!readableNow) {
                         Text(
-                            text = "该文件位于受保护目录，打开/分享时会先复制到应用缓存。",
+                            text = if (restricted) {
+                                "该文件属于其他应用。列出目录与统计大小不需要权限，" +
+                                    "但读取内容需要在系统设置里开启「所有文件访问」。"
+                            } else {
+                                "该文件位于受保护目录，打开/分享时会先复制到应用缓存。"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(bottom = 8.dp),
@@ -155,10 +166,11 @@ fun FileDetailScreen(
                                 if (!ok) {
                                     Toast.makeText(
                                         context,
-                                        if (!cachesLocally) {
-                                            "无法读取该文件，请确认已授予 Root 或 Shizuku 权限。"
-                                        } else {
-                                            "没有找到可以打开此文件的应用。"
+                                        when {
+                                            readableNow -> "没有找到可以打开此文件的应用。"
+                                            restricted ->
+                                                "无法读取该文件：请在系统设置中开启「所有文件访问」权限。"
+                                            else -> "无法读取该文件，请确认已授予 Root 或 Shizuku 权限。"
                                         },
                                         Toast.LENGTH_SHORT,
                                     ).show()
@@ -175,7 +187,11 @@ fun FileDetailScreen(
                                 if (!FileUtils.shareFile(context, node, lister, safTree)) {
                                     Toast.makeText(
                                         context,
-                                        "无法读取该文件，请确认已授予 Root 或 Shizuku 权限。",
+                                        if (restricted) {
+                                            "无法读取该文件：请在系统设置中开启「所有文件访问」权限。"
+                                        } else {
+                                            "无法读取该文件，请确认已授予 Root 或 Shizuku 权限。"
+                                        },
                                         Toast.LENGTH_SHORT,
                                     ).show()
                                 }
@@ -218,7 +234,15 @@ fun FileDetailScreen(
                         Toast.makeText(context, "已删除", Toast.LENGTH_SHORT).show()
                         navController.popBackStack()
                     } else {
-                        Toast.makeText(context, "删除失败，可能没有对应权限", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(
+                            context,
+                            if (restricted) {
+                                "删除失败：Android/data 等受限目录需要「所有文件访问」权限才能修改。"
+                            } else {
+                                "删除失败，可能没有对应权限"
+                            },
+                            Toast.LENGTH_SHORT,
+                        ).show()
                     }
                 }
             },
